@@ -1,0 +1,76 @@
+name: repo-connect publish
+
+on:
+  workflow_call:
+    inputs:
+      topic:
+        description: Topic (repository_dispatch event_type) to publish
+        required: true
+        type: string
+      manifest:
+        description: Path to repo-connect.toml in the caller checkout
+        required: false
+        default: repo-connect.toml
+        type: string
+      payload:
+        description: JSON object passed as event data
+        required: false
+        default: "{}"
+        type: string
+      source:
+        description: Source repository recorded in the envelope
+        required: false
+        default: ""
+        type: string
+      app-id:
+        description: Optional GitHub App id; when set, an installation token is minted
+        required: false
+        default: ""
+        type: string
+      owner:
+        description: Owner/org for App token scope (defaults to caller repository owner)
+        required: false
+        default: ""
+        type: string
+      python-version:
+        description: Python version for installing repo-connect
+        required: false
+        default: "3.12"
+        type: string
+    secrets:
+      token:
+        description: Static token when app-id is not used (or fallback)
+        required: false
+      app-private-key:
+        description: GitHub App private key PEM when app-id is set
+        required: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out caller repository and manifest
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ inputs.python-version }}
+
+      - name: Mint GitHub App installation token
+        id: app-token
+        if: ${{ inputs.app-id != '' }}
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ inputs.app-id }}
+          private-key: ${{ secrets.app-private-key }}
+          owner: ${{ inputs.owner || github.repository_owner }}
+
+      - name: Publish repo-connect event
+        uses: Cairnstew-Projects/repo-connect@main
+        with:
+          topic: ${{ inputs.topic }}
+          manifest: ${{ inputs.manifest }}
+          payload: ${{ inputs.payload }}
+          source: ${{ inputs.source || github.repository }}
+          token: ${{ steps.app-token.outputs.token || secrets.token }}
