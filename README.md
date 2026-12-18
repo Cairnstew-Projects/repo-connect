@@ -291,3 +291,14 @@ The smoke notebook focuses on the two test repositories: it routes
 and rendered receiver, does an offline fake-transport fan-out, and its opt-in
 live cells dispatch a real event and wait for the subscriber workflow run to
 succeed.
+
+The publisher repository also has a `workflow_dispatch` action,
+`.github/workflows/publish-test.yml`, which installs `repo-connect` from this
+repository's `main` branch and dispatches `repo-connect.test` using the
+`REPO_CONNECT_TOKEN` repository secret:
+
+```sh
+gh workflow run publish-test.yml \
+  --repo Cairnstew-Projects/repo-connect-test-publisher \
+  -f payload='{"from":"repo1-action"}'
+```
