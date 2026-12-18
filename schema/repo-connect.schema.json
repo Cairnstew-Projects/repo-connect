@@ -35,6 +35,10 @@
             "type": "string",
             "pattern": "^(?:[A-Za-z0-9][A-Za-z0-9._-]*/)?[A-Za-z0-9._-]+$"
           }
+        },
+        "schema": {
+          "type": "object",
+          "description": "Optional inline JSON Schema for Event.data"
         }
       }
     }

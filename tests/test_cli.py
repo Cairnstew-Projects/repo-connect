@@ -517,3 +517,51 @@ def test_check_workflows_cli(tmp_path, capsys) -> None:
     data = json.loads(capsys.readouterr().out)
     assert data["ok"] is True
     assert data["checks"][1]["name"] == "workflow release"
+
+
+def test_simulate_cli(tmp_path, capsys) -> None:
+    path = _write_manifest(tmp_path)
+    assert cli.main(
+        [
+            "simulate", "release", "--manifest", str(path),
+            "--payload", '{"v": 1}', "--event-id", "sim-1", "--json",
+        ]
+    ) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["ok"] is True
+    assert data["event"]["id"] == "sim-1"
+    assert [d["repo"] for d in data["simulated"]] == ["Org/a", "Org/b"]
+
+    assert cli.main(
+        ["simulate", "release", "--manifest", str(path), "--fail-repo", "Org/a", "--json"]
+    ) == 1
+    data = json.loads(capsys.readouterr().out)
+    assert data["ok"] is False
+    assert data["deliveries"][0]["error"] == "simulated delivery failure"
+
+
+def test_dedupe_cli(tmp_path, capsys) -> None:
+    state = tmp_path / "dedupe.json"
+    assert cli.main(["dedupe", "evt-1", "--state", str(state), "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["new"] is True
+    assert data["duplicate"] is False
+    assert cli.main(["dedupe", "evt-1", "--state", str(state)]) == 1
+    assert "duplicate: evt-1" in capsys.readouterr().out
+    assert cli.main(["dedupe", "evt-2", "--state", str(state), "--check-only"]) == 0
+    assert "new: evt-2" in capsys.readouterr().out
+    assert not json.loads(state.read_text())["seen"].get("evt-2")
+
+
+def test_publish_dry_run_rejects_schema_mismatch(tmp_path, capsys) -> None:
+    manifest = tmp_path / "schema.toml"
+    manifest.write_text(
+        'org = "Org"\n[[topics]]\nname = "release"\nsubscribers = ["a"]\n'
+        'schema = { type = "object", required = ["version"], '
+        'properties = { version = { type = "string" } } }\n',
+        encoding="utf-8",
+    )
+    assert cli.main(
+        ["publish", "release", "--manifest", str(manifest), "--dry-run", "--payload", "{}"]
+    ) == 2
+    assert "validation failed" in capsys.readouterr().err

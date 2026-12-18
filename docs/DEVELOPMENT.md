@@ -70,7 +70,8 @@ nix develop -c jupyter nbconvert --to notebook --execute \
 
 Test files: `tests/test_event.py`, `test_manifest.py`, `test_dispatch.py`,
 `test_render.py`, `test_cli.py`, `test_doctor.py`, `test_auth.py`,
-`test_verify.py` (88 tests at this revision). They use only `pytest` and stdlib;
+`test_verify.py`, `test_eventschema.py`, `test_dedupe.py`, `test_transports.py`,
+`test_simulate.py` (101 tests at this revision). They use only `pytest` and stdlib;
 transport tests monkeypatch `urllib.request.urlopen`, doctor tests monkeypatch
 `doctor._get_json`, auth tests fake JWT signing/request helpers, and verify
 tests fake run polling (no network). QOL roadmap/status lives in `PLAN.md`.
@@ -143,6 +144,10 @@ src/repo_connect/doctor.py     offline + read-only live health checks
 src/repo_connect/render.py     receiver workflow renderer + filename helper
 src/repo_connect/verify.py     Actions run lookup/wait by event id
 src/repo_connect/schema.py     manifest JSON Schema + init template
+src/repo_connect/eventschema.py optional JSON Schema validation for Event.data
+src/repo_connect/simulate.py   offline recording-transport simulation
+src/repo_connect/dedupe.py     file-backed event-id dedupe store
+src/repo_connect/transports.py recording/webhook/outbox transports
 src/repo_connect/cli.py        argparse CLI
 action.yml                     composite publisher action
 receiver/action.yml            composite receiver envelope validator

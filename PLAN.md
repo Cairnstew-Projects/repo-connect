@@ -45,11 +45,11 @@ Status legend: **DONE** = implemented in this tranche; **NEXT** = next tranche;
 
 | # | Item | Status | Notes |
 | --- | --- | --- | --- |
-| 16 | Typed/versioned event schemas (optional) | LATER | Optional per-topic JSON Schema validation/docs; keep envelope backward compatible. |
-| 17 | Offline simulator/test harness | LATER | `repo-connect simulate`/fixture runner over fake transport; notebook remains the interactive example. |
-| 18 | Receiver-side dedupe helpers | LATER | Helper keyed by `Event.id` for workflows that need idempotency. |
-| 19 | Webhook/other transport | LATER | Implement `Transport` port only when a second real backend is needed. |
-| 20 | opencode-ci integration seam (separate repo change) | LATER | Event outbox in opencode-ci → repo-connect publish; event catalog in manifest. Not implemented here; do not modify opencode-ci in this plan. |
+| 16 | Typed/versioned event schemas (optional) | DONE | Optional inline `schema` JSON Schema table per topic; built-in `eventschema` validator subset (`type`, `required`, `properties`, `additionalProperties`, `items`, `enum`, `const`, `pattern`, lengths, min/max, `allOf`/`anyOf`/`oneOf`, local `$ref`); `publish`/dry-run/simulate reject invalid `data` with `EventSchemaError`. |
+| 17 | Offline simulator/test harness | DONE | `simulate.py` + `repo-connect simulate TOPIC ...` over `RecordingTransport`, optional `--fail-repo` and `--workflows` drift check, human/JSON output; tested. |
+| 18 | Receiver-side dedupe helpers | DONE | `dedupe.py`: `FileDedupeStore` JSON state, TTL expiry, atomic writes, `check_and_mark`; CLI `repo-connect dedupe EVENT_ID --state PATH [--ttl-seconds] [--check-only]`. |
+| 19 | Webhook/other transport | DONE | `transports.py`: `RecordingTransport`, `WebhookTransport` (URL template, headers/token, 2xx handling), `OutboxTransport` (JSONL append); all implement `Transport`. |
+| 20 | opencode-ci integration seam (separate repo change) | LATER | Event outbox in opencode-ci → repo-connect publish; event catalog in manifest. Not implemented here; opencode-ci intentionally untouched. |
 
 ## Acceptance criteria for this tranche
 

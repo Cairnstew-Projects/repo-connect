@@ -112,6 +112,24 @@ subscribers = ["tickerkit", "ticker-ml", "researcher-python"]
   repo refs, and invalid topic names fail at load time with `ManifestError`.
 - Full schema/validation table: [`docs/API.md`](docs/API.md#manifest-repo-connecttoml).
 
+A topic may declare an optional inline JSON Schema `schema` table; `publish`,
+dry-run and `simulate` validate `Event.data` before sending and fail with
+`EventSchemaError` on mismatch. Supported subset is documented in
+[`docs/API.md`](docs/API.md#event-data-schemas).
+
+## P2 capabilities (offline / pluggable)
+
+- **Offline simulator:** `repo-connect simulate TOPIC --manifest ... --payload
+  '{"version":"1.0.0"}' --workflows .github/workflows` records deliveries with
+  `RecordingTransport`, optional `--fail-repo` simulation, and prints human/JSON
+  output; no token or network needed.
+- **Receiver dedupe:** `FileDedupeStore(path, ttl_seconds=...)` or
+  `repo-connect dedupe EVENT_ID --state PATH [--ttl-seconds N] [--check-only]`
+  (exit 0 new, 1 duplicate). Use in receivers that need idempotency.
+- **Alternative transports:** pass `WebhookTransport("https://.../{owner}/{name}")`
+  or `OutboxTransport("outbox.jsonl")` or `RecordingTransport()` to `publish()`;
+  they implement the same `Transport` protocol as `GitHubTransport`.
+
 ## Minimal GitHub setup
 
 ### 1. Subscriber: add a receiver workflow
@@ -256,6 +274,11 @@ repo-connect [--manifest PATH] init [--force]
 repo-connect schema [--output PATH]
 repo-connect [--manifest ...] [--json] route TOPIC
 repo-connect [--manifest ...] [--json] check-workflows [--dir DIR]
+repo-connect [--manifest ...] [--json] simulate TOPIC [--payload JSON|@FILE|-]
+            [--source REPO] [--event-id ID] [--fail-repo REPO]...
+            [--workflows DIR]
+repo-connect dedupe EVENT_ID [--state PATH] [--ttl-seconds N] [--check-only]
+            [--json]
 ```
 
 Remote manifest flags: `--manifest-repo owner/name` (or
@@ -296,6 +319,17 @@ API instead of a local path.
 - Receiver helper: `uses: Cairnstew-Projects/repo-connect/receiver@main` validates
   `github.event.client_payload` and exposes `topic`, `event_id`, `source`,
   `sent_at`, `data` outputs.
+- `simulate TOPIC`: offline recording-transport simulation with optional
+  simulated target failures (`--fail-repo`) and local workflow drift check
+  (`--workflows DIR`), no token/network required.
+- `dedupe EVENT_ID --state PATH`: file-backed seen-event-id store (TTL,
+  `--check-only`); exit 0 if new, 1 if duplicate. Also `FileDedupeStore` in Python.
+- **Typed events**: topics may declare an optional inline JSON Schema
+  `schema = { type = "object", ... }`; `publish`/dry-run/simulate validate
+  `Event.data` before sending (`EventSchemaError`).
+- **Alternative transports** (`repo_connect.transports`): `RecordingTransport`,
+  `WebhookTransport` (generic HTTP POST with URL template), `OutboxTransport`
+  (append JSONL); pass any `Transport` to `publish()`.
 - Defaults: `--manifest` = `$REPO_CONNECT_MANIFEST` or `./repo-connect.toml`;
   `--source` = `$GITHUB_REPOSITORY`; `--api-url` = `$GITHUB_API_URL` or
   `https://api.github.com`; token = `--token`, `$REPO_CONNECT_TOKEN`,

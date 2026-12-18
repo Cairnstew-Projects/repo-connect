@@ -47,6 +47,10 @@ def manifest_schema() -> dict[str, Any]:
                         "uniqueItems": True,
                         "items": {"type": "string", "pattern": repo_pattern},
                     },
+                    "schema": {
+                        "type": "object",
+                        "description": "Optional inline JSON Schema for Event.data",
+                    },
                 },
             }
         },

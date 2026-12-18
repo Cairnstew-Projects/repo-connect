@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 
 from .event import Event
+from .eventschema import validate_event_data
 from .manifest import RepoRef, Topology
 
 DEFAULT_API_URL = "https://api.github.com"
@@ -208,6 +209,8 @@ def publish(
     if max_workers < 1:
         raise ValueError("max_workers must be >= 1")
     subscribers = topology.subscribers_for(event.topic)
+    topic_def = topology.topics[event.topic]
+    validate_event_data(topic_def.schema, event.data)
     client_payload = event.to_client_payload()
 
     def deliver(repo: RepoRef) -> DeliveryResult:

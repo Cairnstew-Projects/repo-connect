@@ -15,6 +15,7 @@ Each `[[topics]]` entry:
 | --- | --- | --- | --- |
 | `name` | string | yes | Valid `repository_dispatch` event type; 1–100 chars; starts/ends alphanumeric; middle may contain `. _ : - /`; unique |
 | `subscribers` | array of strings | yes | Non-empty, no duplicates; each `repo` (inherits `org`) or `owner/repo`; repo name chars `A-Za-z0-9._-`, not `.`/`..` |
+| `schema` | table/object | no | Optional inline JSON Schema validating `Event.data` (see Event data schemas) |
 
 Unknown keys at any level are rejected. `Topology.load(path)` wraps file/TOML
 errors as `ManifestError`. `Topology.from_toml(text)` and
@@ -50,6 +51,31 @@ Validation summary:
   if the topic is absent.
 - `RepoRef(owner, name)` validates its parts; `str(ref)`/`ref.full_name` returns
   `owner/name`.
+- `Topic(name, subscribers, schema=None)`; optional inline `schema` mapping.
+
+### Event data schemas
+
+A topic can declare an optional JSON Schema inline:
+
+```toml
+[[topics]]
+name = "repo.released"
+subscribers = ["site"]
+schema = { type = "object", required = ["version"],
+  properties = { version = { type = "string" } },
+  additionalProperties = false }
+```
+
+`repo_connect.eventschema` validates `Event.data` in `publish` (including CLI
+dry-run and `simulate`) before serialization/dispatch. Supported subset:
+`type` (object/array/string/integer/number/boolean/null), `required`,
+`properties`, `additionalProperties` (bool/schema), `items`, `minItems`,
+`maxItems`, `minLength`, `maxLength`, `pattern`, `minimum`, `maximum`,
+`exclusiveMinimum`, `exclusiveMaximum`, `enum`, `const`, `allOf`/`anyOf`/`oneOf`,
+and local `$ref` (`#/...`). Functions: `validation_errors(schema, data)`,
+`validate_event_data(schema, data)` (raises `EventSchemaError`, subclass of
+`EventError`), `load_schema_file(path)`. External JSON Schema files can be loaded
+with `load_schema_file` and assigned programmatically to `Topic.schema`.
 
 ## Event envelope protocol
 
@@ -129,6 +155,8 @@ after the command (overrides the global value). Auth flags on
 | `schema` | `--output PATH` | Print or write the manifest JSON Schema (`manifest_schema()` / `schema/repo-connect.schema.json`) |
 | `route TOPIC` | `--manifest`/remote, `--json` | Print resolved subscriber list for the topic |
 | `check-workflows` | `--dir DIR` (default `.github/workflows`), `--manifest`/remote, `--json` | Check local `.yml`/`.yaml` files contain `repository_dispatch` + the topic string for every manifest topic; exit 1 on missing match |
+| `simulate TOPIC` | `--payload JSON\|@FILE\|-`, `--source`, `--event-id`, `--fail-repo REPO` (repeatable), `--workflows DIR`, `--manifest`/remote, `--json` | Offline simulation using `RecordingTransport`; optionally simulate failures and run local workflow drift check; exit 1 if simulation/workflows fail |
+| `dedupe EVENT_ID` | `--state PATH` (default `repo-connect-dedupe.json`), `--ttl-seconds N`, `--check-only`, `--json` | Check/record event id in `FileDedupeStore`; exit 0 if new, 1 if duplicate |
 
 `publish` behavior:
 
@@ -168,6 +196,15 @@ Exports from `repo_connect`:
   `max_workers > 1` uses a bounded thread pool and preserves manifest order in
   `deliveries`; values < 1 raise `ValueError`.
 - `manifest_schema()` / `INIT_MANIFEST_TEMPLATE` in `repo_connect.schema`.
+- `simulate(topology, topic, data=None, *, source=None, event_id=None,
+  failing_repos=None, workflows_dir=None)` returning `SimulationResult` (`ok`,
+  `event`, `result`, `recorded`, `workflows`, `.to_dict()`).
+- Dedupe: `FileDedupeStore(path, *, ttl_seconds=None, clock=time.time)` with
+  `is_seen`, `mark`, `check_and_mark`, `seen_ids`; `DedupeError`.
+- Alternative transports (`repo_connect.transports`): `RecordingTransport`
+  (`deliveries`, `failing_repos`) + `RecordedDelivery`; `WebhookTransport`
+  (`url_template` with `{repo}/{owner}/{name}`, optional bearer token/headers);
+  `OutboxTransport(path)` appends JSONL records.
 - `PublishResult` (`event`, `deliveries`, `.ok`, `.failures`, `.delivered_to`,
   `.raise_for_failures()`) and `DeliveryResult` (`repo`, `status`, `error`,
   `.ok`).

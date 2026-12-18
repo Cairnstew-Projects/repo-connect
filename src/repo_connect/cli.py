@@ -13,13 +13,16 @@ from typing import Any
 from . import __version__
 from .auth import DEFAULT_API_URL as DEFAULT_AUTH_API_URL
 from .auth import AuthError, GitHubAppTokenProvider
+from .dedupe import DedupeError, FileDedupeStore
 from .dispatch import GitHubTransport, publish
 from .doctor import DEFAULT_API_URL as DEFAULT_DOCTOR_API_URL
 from .doctor import check_local_workflows, run_doctor
 from .event import Event, EventError
+from .eventschema import validate_event_data
 from .manifest import ManifestError, Topology
 from .render import render_receiver_workflow, workflow_filename
 from .schema import INIT_MANIFEST_TEMPLATE, manifest_schema
+from .simulate import simulate
 from .verify import RunCheck, VerificationError, verify_event
 
 DEFAULT_MANIFEST = "repo-connect.toml"
@@ -255,6 +258,52 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     add_common_overrides(check_parser)
     check_parser.set_defaults(func=_cmd_check_workflows)
+
+    simulate_parser = subparsers.add_parser(
+        "simulate", help="simulate publishing offline with a recording transport"
+    )
+    simulate_parser.add_argument("topic")
+    simulate_parser.add_argument(
+        "--payload",
+        help="JSON object, @file to read a file, or - for stdin (default: {})",
+    )
+    simulate_parser.add_argument(
+        "--source",
+        help="source repository recorded in the envelope (default: $GITHUB_REPOSITORY)",
+    )
+    simulate_parser.add_argument("--event-id", help="explicit event id")
+    simulate_parser.add_argument(
+        "--fail-repo",
+        action="append",
+        default=[],
+        metavar="REPO",
+        help="simulate delivery failure for repo (repeatable)",
+    )
+    simulate_parser.add_argument(
+        "--workflows",
+        metavar="DIR",
+        help="also run local workflow drift check against DIR",
+    )
+    add_common_overrides(simulate_parser)
+    simulate_parser.set_defaults(func=_cmd_simulate)
+
+    dedupe_parser = subparsers.add_parser(
+        "dedupe", help="check/record an event id in a file-backed dedupe store"
+    )
+    dedupe_parser.add_argument("event_id")
+    dedupe_parser.add_argument(
+        "--state",
+        default="repo-connect-dedupe.json",
+        help="dedupe state JSON path (default: repo-connect-dedupe.json)",
+    )
+    dedupe_parser.add_argument(
+        "--ttl-seconds", type=float, help="expire recorded ids older than this"
+    )
+    dedupe_parser.add_argument(
+        "--check-only", action="store_true", help="report without marking"
+    )
+    add_common_overrides(dedupe_parser)
+    dedupe_parser.set_defaults(func=_cmd_dedupe)
     return parser
 
 
@@ -435,6 +484,8 @@ def _cmd_publish(args: argparse.Namespace) -> int:
         event_kwargs["id"] = args.event_id
     event = Event(**event_kwargs)
     subscribers = topology.subscribers_for(event.topic)
+    topic_def = topology.topics[event.topic]
+    validate_event_data(topic_def.schema, event.data)
     client_payload = event.to_client_payload()
 
     if args.dry_run:
@@ -677,12 +728,67 @@ def _cmd_check_workflows(args: argparse.Namespace) -> int:
     return 0 if report.ok else 1
 
 
+def _cmd_simulate(args: argparse.Namespace) -> int:
+    topology = _load_topology(args)
+    data = _read_payload(args.payload)
+    source = args.source if args.source is not None else os.environ.get("GITHUB_REPOSITORY")
+    simulation = simulate(
+        topology,
+        args.topic,
+        data,
+        source=source,
+        event_id=args.event_id,
+        failing_repos=set(args.fail_repo),
+        workflows_dir=args.workflows,
+    )
+    if args.json:
+        print(json.dumps(simulation.to_dict(), indent=2, sort_keys=True))
+    else:
+        print(f"event id: {simulation.event.id}")
+        for record in simulation.recorded:
+            print(f"simulated {record.repo} ({record.event_type})")
+        for delivery in simulation.result.deliveries:
+            if delivery.ok:
+                print(f"ok   {delivery.repo}")
+            else:
+                print(f"fail {delivery.repo}: {delivery.error}", file=sys.stderr)
+        if simulation.workflows is not None:
+            for check in simulation.workflows.checks:
+                status = "ok  " if check.ok else "fail"
+                print(f"{status} {check.name}: {check.message}")
+    return 0 if simulation.ok else 1
+
+
+def _cmd_dedupe(args: argparse.Namespace) -> int:
+    store = FileDedupeStore(args.state, ttl_seconds=args.ttl_seconds)
+    if args.check_only:
+        is_new = not store.is_seen(args.event_id)
+    else:
+        is_new = store.check_and_mark(args.event_id)
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "event_id": args.event_id,
+                    "new": is_new,
+                    "duplicate": not is_new,
+                    "state": str(Path(args.state)),
+                },
+                indent=2,
+                sort_keys=True,
+            )
+        )
+    else:
+        print(f"{'new' if is_new else 'duplicate'}: {args.event_id}")
+    return 0 if is_new else 1
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
     try:
         return int(args.func(args))
-    except (ManifestError, EventError, AuthError, VerificationError) as exc:
+    except (ManifestError, EventError, AuthError, VerificationError, DedupeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 

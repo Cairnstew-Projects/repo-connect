@@ -9,7 +9,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -77,6 +77,7 @@ class RepoRef:
 class Topic:
     name: str
     subscribers: tuple[RepoRef, ...]
+    schema: Mapping[str, Any] | None = field(default=None)
 
     def __post_init__(self) -> None:
         validate_topic(self.name)
@@ -84,6 +85,8 @@ class Topic:
             raise ManifestError(f"topic {self.name!r} must have at least one subscriber")
         if len(set(self.subscribers)) != len(self.subscribers):
             raise ManifestError(f"topic {self.name!r} has duplicate subscribers")
+        if self.schema is not None and not isinstance(self.schema, Mapping):
+            raise ManifestError(f"topic {self.name!r} schema must be a table/object")
 
 
 @dataclass(frozen=True)
@@ -131,7 +134,7 @@ class Topology:
         for index, item in enumerate(raw_topics):
             if not isinstance(item, Mapping):
                 raise ManifestError(f"topics[{index}] must be a table")
-            unknown_topic_keys = set(item) - {"name", "subscribers"}
+            unknown_topic_keys = set(item) - {"name", "subscribers", "schema"}
             if unknown_topic_keys:
                 raise ManifestError(
                     f"topics[{index}] has unknown keys: "
@@ -154,7 +157,15 @@ class Topology:
                 if not isinstance(raw_repo, str):
                     raise ManifestError(f"topic {name!r} subscriber must be a repository string")
                 subscribers.append(RepoRef.parse(raw_repo, default_owner=org))
-            topics[name] = Topic(name=name, subscribers=tuple(subscribers))
+            raw_schema = item.get("schema")
+            if raw_schema is not None and not isinstance(raw_schema, Mapping):
+                raise ManifestError(
+                    f"topic {name!r} schema must be an inline table/object"
+                )
+            schema = dict(raw_schema) if isinstance(raw_schema, Mapping) else None
+            topics[name] = Topic(
+                name=name, subscribers=tuple(subscribers), schema=schema
+            )
         return cls(org=org, topics=topics)
 
     @classmethod
