@@ -144,6 +144,10 @@ gh secret set REPO_CONNECT_TOKEN --repo Cairnstew-Projects/my-publisher
 ```
 
 CLI lookup order: `--token`, `$REPO_CONNECT_TOKEN`, then `$GITHUB_TOKEN`.
+For org-scale pub/sub with many publishers and subscribers, use one installed
+GitHub App and mint short-lived installation tokens in workflows instead of
+creating credentials per repo connection — see
+[`docs/SETUP.md`](docs/SETUP.md#github-app-for-many-repos-recommended).
 
 ### 3. Publisher: dispatch an event
 

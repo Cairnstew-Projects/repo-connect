@@ -281,6 +281,57 @@ rotate it. CLI token lookup order: `--token`, `$REPO_CONNECT_TOKEN`, then
 `$GITHUB_TOKEN`. For GitHub Enterprise set `$GITHUB_API_URL` or `--api-url`
 (the transport posts to `<api-url>/repos/<owner>/<repo>/dispatches`).
 
+### GitHub App for many repos (recommended)
+
+A GitHub App removes the need to create or store a token **per repository
+connection**:
+
+1. Create an org-owned GitHub App with repository permission
+   `Contents: read and write` (add `Actions: read` if notebook/workflow
+   verification must read Actions runs). Install it on all (or selected)
+   repositories in the org.
+2. Store the App ID as an org variable and the private key as an org secret
+   (for example `REPO_CONNECT_APP_ID` and `REPO_CONNECT_APP_PRIVATE_KEY`), or
+   repository secrets where org secrets are not shared.
+3. In a publisher workflow, mint a short-lived installation token and pass it to
+   `repo-connect`:
+
+```yaml
+- uses: actions/create-github-app-token@v2
+  id: app-token
+  with:
+    app-id: ${{ vars.REPO_CONNECT_APP_ID }}
+    private-key: ${{ secrets.REPO_CONNECT_APP_PRIVATE_KEY }}
+    owner: Cairnstew-Projects
+    # omit `repositories` to scope to all repositories the installation covers
+
+- env:
+    REPO_CONNECT_TOKEN: ${{ steps.app-token.outputs.token }}
+    GITHUB_REPOSITORY: ${{ github.repository }}
+  run: |
+    repo-connect publish repo.released --manifest repo-connect.toml \
+      --payload '{"version":"1.2.3"}'
+```
+
+`repo-connect` itself does not currently mint App JWTs; it accepts any bearer
+token, so the workflow action (or a small external helper) supplies the
+installation token. For many publishers, template this into a reusable workflow
+or composite action so each publisher repo only supplies topic/payload and the
+manifest. Operational notes:
+
+- One installation token can dispatch to every repo the installation covers;
+  one request is still made per subscriber. Installation tokens expire after
+  about an hour, so mint per run.
+- Installation scope is the authorization boundary: if a publisher workflow can
+  access the token, it can dispatch to any topic/repo covered by the
+  installation. Use separate Apps/installations or permissions if you need
+  tighter trust boundaries.
+- `Contents: read and write` is broader than dispatch alone; keep the token out
+  of untrusted steps and pin third-party actions. Classic PATs grant even broader
+  access and require creating/managing credentials yourself.
+- GitHub rate limits apply per token/installation; for large fan-out consider
+  adding concurrency/backoff/retry to a future transport or caller.
+
 ## 5. Live test pair and notebook
 
 The org has a dedicated safe test pair:
