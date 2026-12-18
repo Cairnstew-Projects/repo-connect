@@ -154,6 +154,18 @@ event id; edit freely if you prefer another title. Add your handling steps after
 the logging step. The event payload is available to steps as
 `github.event.client_payload` and the topic as `github.event.action`.
 
+Alternatively use the reusable receiver action, which validates the envelope and
+exposes outputs:
+
+```yaml
+- id: event
+  uses: Cairnstew-Projects/repo-connect/receiver@main
+- run: echo "topic=${{ steps.event.outputs.topic }} id=${{ steps.event.outputs.event_id }}"
+```
+
+Outputs: `topic`, `event_id`, `source`, `sent_at`, `data` (JSON string). The test
+subscriber workflow uses this receiver action live.
+
 Before going live, run the read-only wiring check:
 
 ```sh

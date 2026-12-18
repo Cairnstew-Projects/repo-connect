@@ -164,7 +164,8 @@ docs/                          setup, API reference, development notes
   `data` arbitrary JSON to stay generic.
 - Add richer workflow templates or composite actions in `render.py`; currently
   it emits the minimal trigger/logging skeleton with an event-id `run-name`.
-- Add retries/deduplication with `Event.id`; not implemented in this foundation.
-- Next QOL items (reusable publisher action, App token provider, remote
-  manifest, publish verify/wait, retries/concurrency, plan/route) are tracked in
+- Add idempotency/deduplication helpers keyed by `Event.id`; not implemented in
+  this foundation.
+- Next QOL items (plan/workflow drift check, deeper doctor checks, typed event
+  schemas, simulator, receiver dedupe, opencode-ci integration) are tracked in
   `PLAN.md`.
