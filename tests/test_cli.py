@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 from repo_connect import cli
 
@@ -150,3 +151,135 @@ def test_publish_all_success(tmp_path, monkeypatch, capsys) -> None:
     assert cli.main(["publish", "release", "--manifest", str(path), "--token", "tok"]) == 0
     assert seen == ["Org/a", "Org/b"]
     assert "ok   Org/a" in capsys.readouterr().out
+
+
+def test_validate_and_topics_json(tmp_path, capsys) -> None:
+    path = _write_manifest(tmp_path)
+    assert cli.main(["validate", "--manifest", str(path), "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["ok"] is True
+    assert data["org"] == "Org"
+    assert data["topics"] == [{"name": "release", "subscribers": ["Org/a", "Org/b"]}]
+    assert data["subscription_count"] == 2
+
+    assert cli.main(["topics", "--manifest", str(path), "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["org"] == "Org"
+    assert data["topics"][0]["name"] == "release"
+
+
+def test_render_all_output_dir(tmp_path, capsys) -> None:
+    manifest = tmp_path / "repo-connect.toml"
+    manifest.write_text(
+        'org = "Org"\n[[topics]]\nname = "release"\nsubscribers = ["a"]\n'
+        '[[topics]]\nname = "issue:opened"\nsubscribers = ["b"]\n',
+        encoding="utf-8",
+    )
+    out_dir = tmp_path / "workflows"
+    assert cli.main(
+        ["render", "--all", "--manifest", str(manifest), "--output-dir", str(out_dir)]
+    ) == 0
+    printed = capsys.readouterr().out.splitlines()
+    assert [Path(p).name for p in printed] == [
+        "on-release.yml",
+        "on-issue-opened.yml",
+    ]
+    release = (out_dir / "on-release.yml").read_text(encoding="utf-8")
+    assert '- "release"' in release
+    assert 'run-name: "release ${{ github.event.client_payload.id }}"' in release
+    issue = (out_dir / "on-issue-opened.yml").read_text(encoding="utf-8")
+    assert '- "issue:opened"' in issue
+
+
+def test_render_all_json_and_errors(tmp_path, capsys) -> None:
+    path = _write_manifest(tmp_path)
+    assert cli.main(["render", "--all", "--manifest", str(path), "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["workflows"][0]["topic"] == "release"
+    assert data["workflows"][0]["path"] == "on-release.yml"
+    assert "repository_dispatch" in data["workflows"][0]["workflow"]
+
+    assert cli.main(["render", "--manifest", str(path)]) == 2
+    assert "requires TOPIC or --all" in capsys.readouterr().err
+    assert cli.main(["render", "release", "--all", "--manifest", str(path)]) == 2
+    assert "not both" in capsys.readouterr().err
+
+
+def test_publish_event_id_and_json(tmp_path, monkeypatch, capsys) -> None:
+    path = _write_manifest(tmp_path)
+
+    class FakeTransport:
+        def __init__(self, token: str, *, api_url: str = "") -> None:
+            pass
+
+        def dispatch(self, repo, event_type, client_payload) -> None:
+            pass
+
+    monkeypatch.setattr(cli, "GitHubTransport", FakeTransport)
+    assert cli.main(
+        [
+            "publish",
+            "release",
+            "--manifest",
+            str(path),
+            "--token",
+            "tok",
+            "--event-id",
+            "evt-fixed",
+            "--json",
+        ]
+    ) == 0
+    captured = capsys.readouterr()
+    data = json.loads(captured.out)
+    assert data["ok"] is True
+    assert data["event"]["id"] == "evt-fixed"
+    assert [d["repo"] for d in data["deliveries"]] == ["Org/a", "Org/b"]
+    assert all(d["ok"] for d in data["deliveries"])
+    assert captured.err == ""
+
+    assert cli.main(
+        ["publish", "release", "--manifest", str(path), "--token", "tok", "--event-id", "evt-2"]
+    ) == 0
+    human = capsys.readouterr()
+    assert "event id: evt-2" in human.out
+    assert "ok   Org/a" in human.out
+
+    assert cli.main(
+        ["publish", "release", "--manifest", str(path), "--dry-run", "--event-id", "evt-3"]
+    ) == 0
+    dry = json.loads(capsys.readouterr().out)
+    assert dry["event_id"] == "evt-3"
+    assert dry["client_payload"]["id"] == "evt-3"
+
+
+def test_doctor_offline_json_and_missing_live_token(tmp_path, monkeypatch, capsys) -> None:
+    path = _write_manifest(tmp_path)
+    assert cli.main(["doctor", "--manifest", str(path)]) == 0
+    out = capsys.readouterr().out
+    assert "ok   manifest:" in out
+    assert "ok   render:" in out
+
+    assert cli.main(["doctor", "--manifest", str(path), "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["ok"] is True
+    assert [check["name"] for check in data["checks"]] == ["manifest", "render"]
+
+    monkeypatch.delenv("REPO_CONNECT_TOKEN", raising=False)
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    assert cli.main(["doctor", "--manifest", str(path), "--live"]) == 2
+    assert "doctor --live requires a GitHub token" in capsys.readouterr().err
+
+
+def test_doctor_live_uses_report(tmp_path, monkeypatch, capsys) -> None:
+    path = _write_manifest(tmp_path)
+
+    def fake_doctor(topology, *, live=False, token=None, api_url=""):
+        from repo_connect.doctor import Check, DoctorReport
+
+        assert live is True
+        assert token == "tok"
+        return DoctorReport("Org", (Check("repo Org/a", True, "accessible"),))
+
+    monkeypatch.setattr(cli, "run_doctor", fake_doctor)
+    assert cli.main(["doctor", "--manifest", str(path), "--live", "--token", "tok"]) == 0
+    assert "ok   repo Org/a: accessible" in capsys.readouterr().out

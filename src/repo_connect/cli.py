@@ -12,9 +12,11 @@ from typing import Any
 
 from . import __version__
 from .dispatch import GitHubTransport, publish
+from .doctor import DEFAULT_API_URL as DEFAULT_DOCTOR_API_URL
+from .doctor import run_doctor
 from .event import Event, EventError
 from .manifest import ManifestError, Topology
-from .render import render_receiver_workflow
+from .render import render_receiver_workflow, workflow_filename
 
 DEFAULT_MANIFEST = "repo-connect.toml"
 
@@ -30,30 +32,47 @@ def _build_parser() -> argparse.ArgumentParser:
         default=os.environ.get("REPO_CONNECT_MANIFEST", DEFAULT_MANIFEST),
         help=f"path to topology TOML (default: $REPO_CONNECT_MANIFEST or {DEFAULT_MANIFEST})",
     )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="emit machine-readable JSON to stdout where supported",
+    )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    def add_manifest_override(sub: argparse.ArgumentParser) -> None:
+    def add_common_overrides(sub: argparse.ArgumentParser) -> None:
         sub.add_argument(
             "--manifest",
             default=argparse.SUPPRESS,
             help="path to topology TOML (overrides the global --manifest)",
         )
+        sub.add_argument(
+            "--json",
+            action="store_true",
+            default=argparse.SUPPRESS,
+            help="emit machine-readable JSON to stdout where supported",
+        )
 
     validate_parser = subparsers.add_parser("validate", help="validate a topology manifest")
-    add_manifest_override(validate_parser)
+    add_common_overrides(validate_parser)
     validate_parser.set_defaults(func=_cmd_validate)
 
     topics_parser = subparsers.add_parser("topics", help="list topics and subscribers")
-    add_manifest_override(topics_parser)
+    add_common_overrides(topics_parser)
     topics_parser.set_defaults(func=_cmd_topics)
 
     render_parser = subparsers.add_parser(
-        "render", help="print a receiver workflow for a topic"
+        "render", help="print or write receiver workflows for manifest topics"
     )
-    render_parser.add_argument("topic")
+    render_parser.add_argument("topic", nargs="?", help="topic to render (omit with --all)")
+    render_parser.add_argument(
+        "--all", action="store_true", help="render workflows for every topic in the manifest"
+    )
+    render_parser.add_argument(
+        "--output-dir", help="write rendered workflow files into this directory"
+    )
     render_parser.add_argument("--name", help="workflow name (default: repo-connect: <topic>)")
     render_parser.add_argument("--runs-on", default="ubuntu-latest", help="runner label")
-    add_manifest_override(render_parser)
+    add_common_overrides(render_parser)
     render_parser.set_defaults(func=_cmd_render)
 
     publish_parser = subparsers.add_parser(
@@ -69,6 +88,10 @@ def _build_parser() -> argparse.ArgumentParser:
         help="source repository recorded in the envelope (default: $GITHUB_REPOSITORY)",
     )
     publish_parser.add_argument(
+        "--event-id",
+        help="explicit event id (default: generated UUID4)",
+    )
+    publish_parser.add_argument(
         "--token",
         help="GitHub token (default: $REPO_CONNECT_TOKEN or $GITHUB_TOKEN)",
     )
@@ -82,8 +105,28 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="print the targets and client_payload without calling GitHub",
     )
-    add_manifest_override(publish_parser)
+    add_common_overrides(publish_parser)
     publish_parser.set_defaults(func=_cmd_publish)
+
+    doctor_parser = subparsers.add_parser(
+        "doctor", help="check manifest, rendering, and optionally GitHub wiring"
+    )
+    doctor_parser.add_argument(
+        "--live",
+        action="store_true",
+        help="also check repository access and receiver workflows via GitHub API",
+    )
+    doctor_parser.add_argument(
+        "--token",
+        help="GitHub token for --live (default: $REPO_CONNECT_TOKEN or $GITHUB_TOKEN)",
+    )
+    doctor_parser.add_argument(
+        "--api-url",
+        default=os.environ.get("GITHUB_API_URL", DEFAULT_DOCTOR_API_URL),
+        help="GitHub REST API base URL (default: $GITHUB_API_URL or https://api.github.com)",
+    )
+    add_common_overrides(doctor_parser)
+    doctor_parser.set_defaults(func=_cmd_doctor)
     return parser
 
 
@@ -91,11 +134,46 @@ def _load_topology(args: argparse.Namespace) -> Topology:
     return Topology.load(args.manifest)
 
 
+def _topic_entries(topology: Topology) -> list[dict[str, Any]]:
+    return [
+        {
+            "name": name,
+            "subscribers": [str(repo) for repo in topology.subscribers_for(name)],
+        }
+        for name in topology.topic_names
+    ]
+
+
+def _subscription_count(topology: Topology) -> int:
+    return sum(len(topic.subscribers) for topic in topology.topics.values())
+
+
+def _resolve_token(args: argparse.Namespace) -> str | None:
+    return (
+        getattr(args, "token", None)
+        or os.environ.get("REPO_CONNECT_TOKEN")
+        or os.environ.get("GITHUB_TOKEN")
+    )
+
+
 def _cmd_validate(args: argparse.Namespace) -> int:
     topology = _load_topology(args)
-    subscriber_count = sum(len(topic.subscribers) for topic in topology.topics.values())
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "ok": True,
+                    "org": topology.org,
+                    "topics": _topic_entries(topology),
+                    "subscription_count": _subscription_count(topology),
+                },
+                indent=2,
+                sort_keys=True,
+            )
+        )
+        return 0
     print(
-        f"ok: {len(topology.topics)} topic(s), {subscriber_count} subscription(s) "
+        f"ok: {len(topology.topics)} topic(s), {_subscription_count(topology)} subscription(s) "
         f"in org {topology.org}"
     )
     return 0
@@ -103,6 +181,15 @@ def _cmd_validate(args: argparse.Namespace) -> int:
 
 def _cmd_topics(args: argparse.Namespace) -> int:
     topology = _load_topology(args)
+    if args.json:
+        print(
+            json.dumps(
+                {"org": topology.org, "topics": _topic_entries(topology)},
+                indent=2,
+                sort_keys=True,
+            )
+        )
+        return 0
     for name in topology.topic_names:
         subscribers = ", ".join(str(repo) for repo in topology.subscribers_for(name))
         print(f"{name}\t{subscribers}")
@@ -133,10 +220,45 @@ def _read_payload(raw: str | None) -> dict[str, Any]:
 
 def _cmd_render(args: argparse.Namespace) -> int:
     topology = _load_topology(args)
-    topology.subscribers_for(args.topic)  # ensure the topic exists in the manifest
-    sys.stdout.write(
-        render_receiver_workflow(args.topic, workflow_name=args.name, runs_on=args.runs_on)
-    )
+    if args.all and args.topic:
+        raise EventError("render accepts either TOPIC or --all, not both")
+    if not args.all and not args.topic:
+        raise EventError("render requires TOPIC or --all")
+    if args.all and args.name:
+        raise EventError("--name cannot be combined with --all")
+
+    topics = list(topology.topic_names) if args.all else [args.topic]
+    for topic in topics:
+        topology.subscribers_for(topic)  # ensure the topic exists in the manifest
+
+    entries: list[dict[str, str]] = []
+    output_dir = Path(args.output_dir) if args.output_dir else None
+    if output_dir is not None:
+        output_dir.mkdir(parents=True, exist_ok=True)
+    for topic in topics:
+        workflow = render_receiver_workflow(
+            topic,
+            workflow_name=args.name if len(topics) == 1 else None,
+            runs_on=args.runs_on,
+        )
+        filename = workflow_filename(topic)
+        if output_dir is not None:
+            path = output_dir / filename
+            path.write_text(workflow, encoding="utf-8")
+            entries.append({"topic": topic, "path": str(path), "workflow": workflow})
+        else:
+            entries.append({"topic": topic, "path": filename, "workflow": workflow})
+
+    if args.json:
+        print(json.dumps({"workflows": entries}, indent=2, sort_keys=True))
+    elif output_dir is not None:
+        for entry in entries:
+            print(entry["path"])
+    elif len(entries) == 1:
+        sys.stdout.write(entries[0]["workflow"])
+    else:
+        for entry in entries:
+            sys.stdout.write(f"# ===== {entry['topic']} =====\n{entry['workflow']}\n")
     return 0
 
 
@@ -144,7 +266,10 @@ def _cmd_publish(args: argparse.Namespace) -> int:
     topology = _load_topology(args)
     data = _read_payload(args.payload)
     source = args.source if args.source is not None else os.environ.get("GITHUB_REPOSITORY")
-    event = Event(topic=args.topic, data=data, source=source)
+    event_kwargs: dict[str, Any] = {"topic": args.topic, "data": data, "source": source}
+    if args.event_id is not None:
+        event_kwargs["id"] = args.event_id
+    event = Event(**event_kwargs)
     subscribers = topology.subscribers_for(event.topic)
     client_payload = event.to_client_payload()
 
@@ -152,6 +277,7 @@ def _cmd_publish(args: argparse.Namespace) -> int:
         print(
             json.dumps(
                 {
+                    "event_id": event.id,
                     "event_type": event.topic,
                     "targets": [str(repo) for repo in subscribers],
                     "client_payload": client_payload,
@@ -162,11 +288,7 @@ def _cmd_publish(args: argparse.Namespace) -> int:
         )
         return 0
 
-    token = (
-        args.token
-        or os.environ.get("REPO_CONNECT_TOKEN")
-        or os.environ.get("GITHUB_TOKEN")
-    )
+    token = _resolve_token(args)
     if not token:
         print(
             "error: no GitHub token; set REPO_CONNECT_TOKEN, GITHUB_TOKEN, or pass --token",
@@ -175,15 +297,65 @@ def _cmd_publish(args: argparse.Namespace) -> int:
         return 2
     transport = GitHubTransport(token, api_url=args.api_url)
     result = publish(topology, event, transport=transport)
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "ok": result.ok,
+                    "event": {
+                        "id": event.id,
+                        "topic": event.topic,
+                        "source": event.source,
+                        "sent_at": event.sent_at,
+                        "data": dict(event.data),
+                    },
+                    "deliveries": [
+                        {
+                            "repo": str(delivery.repo),
+                            "ok": delivery.ok,
+                            "status": delivery.status,
+                            "error": delivery.error,
+                        }
+                        for delivery in result.deliveries
+                    ],
+                },
+                indent=2,
+                sort_keys=True,
+            )
+        )
+        return 0 if result.ok else 1
+
     if not result.deliveries:
+        print(f"event id: {event.id}")
         print(f"no subscribers for topic {event.topic}")
         return 0
+    print(f"event id: {event.id}")
     for delivery in result.deliveries:
         if delivery.ok:
             print(f"ok   {delivery.repo}")
         else:
             print(f"fail {delivery.repo}: {delivery.error}", file=sys.stderr)
     return 0 if result.ok else 1
+
+
+def _cmd_doctor(args: argparse.Namespace) -> int:
+    topology = _load_topology(args)
+    token = _resolve_token(args) if args.live else None
+    if args.live and not token:
+        print(
+            "error: doctor --live requires a GitHub token; "
+            "set REPO_CONNECT_TOKEN, GITHUB_TOKEN, or pass --token",
+            file=sys.stderr,
+        )
+        return 2
+    report = run_doctor(topology, live=args.live, token=token, api_url=args.api_url)
+    if args.json:
+        print(json.dumps(report.to_dict(), indent=2, sort_keys=True))
+    else:
+        for check in report.checks:
+            status = "ok  " if check.ok else "fail"
+            print(f"{status} {check.name}: {check.message}")
+    return 0 if report.ok else 1
 
 
 def main(argv: Sequence[str] | None = None) -> int:

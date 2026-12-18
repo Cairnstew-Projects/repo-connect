@@ -1,0 +1,64 @@
+# repo-connect QOL and architecture plan
+
+Scope: improve `repo-connect` only. `opencode-ci` is intentionally untouched;
+integration ideas are recorded for a later, separate change.
+
+Design principles:
+
+- Keep the core stdlib-only (no runtime third-party deps); optional auth helpers
+  must not violate that without an opt-in extra.
+- One concept per module; GitHub HTTP lives behind adapters (`Transport`,
+  reader/verifier), manifest parsing behind manifest sources.
+- Keep `data` opaque JSON; domain-specific event schemas belong to consumers.
+- Human diagnostics to stderr; machine output (`--json`) to stdout.
+- Additive changes first; README/docs updated with each behaviour change.
+
+Status legend: **DONE** = implemented in this tranche; **NEXT** = next tranche;
+**LATER** = backlog.
+
+## P0 — foundation and daily ergonomics
+
+| # | Item | Status | Notes |
+| --- | --- | --- | --- |
+| 1 | `--json` machine output for CLI (`validate`, `topics`, `publish`, `doctor`) | DONE | Global `--json` flag; stable JSON shapes documented in `docs/API.md`. |
+| 2 | Event id visibility + `--event-id` override | DONE | `publish` prints `event id: <id>` and accepts `--event-id`; dry-run/envelope keep the same id; JSON delivery includes the event object. |
+| 3 | Default receiver `run-name` includes event id | DONE | Rendered workflows set `run-name: "<topic> ${{ github.event.client_payload.id }}"` so runs are traceable to an event. |
+| 4 | `render --all` and `--output-dir` | DONE | Render every manifest topic; write `on-<slug>.yml` files or print separated YAML. |
+| 5 | `doctor` command (offline + `--live`) | DONE | Offline checks manifest/routing/render; `--live` checks repo access, default branch, and receiver workflow trigger presence using a token; `--json` supported. |
+| 6 | Reusable publisher Action/reusable workflow | NEXT | Composite action (`.github/actions/publish`) + `workflow_call` wrapper to mint App token, install/validate/publish; publisher repos only supply topic/payload/manifest. |
+| 7 | GitHub App token provider | NEXT | Define `TokenProvider` protocol; implement static/env and App installation provider (optional RSA/openssl backend or action-minted token env), with tests. |
+| 8 | Remote/central manifest | NEXT | Load `owner/repo:path@ref` via GitHub contents API (token-aware), so many publishers share one topology. |
+| 9 | Scaffolding/editor schema | NEXT | `repo-connect init` minimal manifest; `repo-connect schema`/static schema for `repo-connect.toml`; render default workflow template. |
+
+## P1 — verifiability and scale
+
+| # | Item | Status | Notes |
+| --- | --- | --- | --- |
+| 10 | `publish --wait`/`verify` command | NEXT | Correlate subscriber Actions runs by event id (`run-name`) and report conclusions; separate from transport. |
+| 11 | `plan` / `route` / workflow drift check | NEXT | `route TOPIC` shows resolved targets/envelope; `plan` shows what would change; `check-workflows` compares committed receiver workflows against rendered triggers. |
+| 12 | Retries/backoff, rate limits, bounded concurrency | NEXT | Retry 429/5xx with `Retry-After` support; parallel fan-out limit; warn about duplicate dispatch risk (GitHub has no idempotency key). |
+| 13 | Receiver composite action/helper | NEXT | Validate envelope and expose `topic`, `event_id`, `source`, `data` outputs so receiver workflows stay small. |
+| 14 | Structured `publish` receipt/report files | NEXT | Optional `--report PATH` JSON receipt for CI/audit; stdout remains machine JSON with `--json`. |
+| 15 | `doctor` deeper checks | NEXT | Token scope/installation coverage heuristics, workflow default-branch verification, cross-org warnings, manifest remote source checks. |
+
+## P2 — ecosystem and future
+
+| # | Item | Status | Notes |
+| --- | --- | --- | --- |
+| 16 | Typed/versioned event schemas (optional) | LATER | Optional per-topic JSON Schema validation/docs; keep envelope backward compatible. |
+| 17 | Offline simulator/test harness | LATER | `repo-connect simulate`/fixture runner over fake transport; notebook remains the interactive example. |
+| 18 | Receiver-side dedupe helpers | LATER | Helper keyed by `Event.id` for workflows that need idempotency. |
+| 19 | Webhook/other transport | LATER | Implement `Transport` port only when a second real backend is needed. |
+| 20 | opencode-ci integration seam (separate repo change) | LATER | Event outbox in opencode-ci → repo-connect publish; event catalog in manifest. Not implemented here; do not modify opencode-ci in this plan. |
+
+## Acceptance criteria for this tranche
+
+- `pytest`, `ruff check src tests`, `mypy src`, and `nix build` pass.
+- `repo-connect validate/topics/publish/doctor --json` emit valid JSON on stdout;
+  human diagnostics remain on stderr.
+- `publish` dry-run and live output identify the event id; `--event-id` sets it.
+- `render` output includes `run-name` with the event id; `render --all --output-dir`
+  writes one workflow per topic using deterministic filenames.
+- `doctor --live` fails clearly without a token, and with a token reports each
+  subscriber repo/workflow check without dispatching any events.
+- README/docs/API updated to match; no changes in `opencode-ci`.

@@ -69,9 +69,10 @@ nix develop -c jupyter nbconvert --to notebook --execute \
 ```
 
 Test files: `tests/test_event.py`, `test_manifest.py`, `test_dispatch.py`,
-`test_render.py`, `test_cli.py` (41 tests at this revision). They use only
-`pytest` and stdlib; `GitHubTransport` tests monkeypatch
-`urllib.request.urlopen` (no network).
+`test_render.py`, `test_cli.py`, `test_doctor.py` (54 tests at this revision).
+They use only `pytest` and stdlib; `GitHubTransport` tests monkeypatch
+`urllib.request.urlopen` and doctor tests monkeypatch `doctor._get_json` (no
+network). QOL roadmap/status lives in `PLAN.md`.
 
 ## Example notebook
 
@@ -136,8 +137,9 @@ pyproject.toml                 package metadata, CLI entry point, pytest/ruff/my
 src/repo_connect/event.py      Event envelope, limits, validation
 src/repo_connect/manifest.py   Topology/RepoRef/Topic, TOML parsing/validation
 src/repo_connect/dispatch.py   Transport protocol, GitHubTransport, publish fan-out
-src/repo_connect/render.py     receiver workflow renderer
-src/repo_connect/cli.py        argparse CLI (validate/topics/render/publish)
+src/repo_connect/doctor.py     offline + read-only live health checks
+src/repo_connect/render.py     receiver workflow renderer + filename helper
+src/repo_connect/cli.py        argparse CLI (validate/topics/render/publish/doctor)
 tests/                         pytest suite (no network)
 examples/repo-connect.toml     org-wide example manifest
 examples/test-repos.toml       test pair topology
@@ -153,5 +155,8 @@ docs/                          setup, API reference, development notes
 - Add schema/validation for `Event.data` at the caller level; the library keeps
   `data` arbitrary JSON to stay generic.
 - Add richer workflow templates or composite actions in `render.py`; currently
-  it intentionally emits only the minimal trigger/logging skeleton.
+  it emits the minimal trigger/logging skeleton with an event-id `run-name`.
 - Add retries/deduplication with `Event.id`; not implemented in this foundation.
+- Next QOL items (reusable publisher action, App token provider, remote
+  manifest, publish verify/wait, retries/concurrency, plan/route) are tracked in
+  `PLAN.md`.

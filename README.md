@@ -26,6 +26,7 @@ publisher repo ──publish(topic, data)──▶ repo-connect manifest
 | [`docs/SETUP.md`](docs/SETUP.md) | Full requirement matrix, local/Nix/non-Nix setup, VS Code, GitHub connection setup, auth, test pair, verification checklist, troubleshooting |
 | [`docs/API.md`](docs/API.md) | Manifest schema, event envelope protocol, CLI reference, Python API, delivery semantics |
 | [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) | Nix flake outputs, dev shell/kernel internals, VS Code config, notebook/test details, test repos, layout |
+| [`PLAN.md`](PLAN.md) | Prioritized QOL/architecture roadmap and implementation status |
 | [`examples/README.md`](examples/README.md) | Example manifests and smoke notebook |
 
 ## Requirements
@@ -124,8 +125,10 @@ repo-connect render repo.released --manifest repo-connect.toml \
 
 It triggers on `repository_dispatch` type `repo.released`, logs
 `github.event.client_payload`, and starts with `permissions: contents: read`.
+The generated workflow sets `run-name` to include the event id for traceability.
 Add your handling steps after the logging step (receivers can parse the envelope
-with `Event.from_client_payload(...)`).
+with `Event.from_client_payload(...)`). Check wiring without dispatching via
+`repo-connect doctor --live`.
 
 ### 2. Authentication: token and secret
 
@@ -200,21 +203,34 @@ parsing are in [`docs/SETUP.md`](docs/SETUP.md) and [`docs/API.md`](docs/API.md)
 ## CLI summary
 
 ```text
-repo-connect [--manifest PATH] validate
-repo-connect [--manifest PATH] topics
-repo-connect [--manifest PATH] render TOPIC [--name NAME] [--runs-on LABEL]
-repo-connect [--manifest PATH] publish TOPIC [--payload JSON|@FILE|-]
-            [--source REPO] [--token TOKEN] [--api-url URL] [--dry-run]
+repo-connect [--manifest PATH] [--json] validate
+repo-connect [--manifest PATH] [--json] topics
+repo-connect [--manifest PATH] [--json] render [TOPIC] [--all]
+            [--output-dir DIR] [--name NAME] [--runs-on LABEL]
+repo-connect [--manifest PATH] [--json] publish TOPIC [--payload JSON|@FILE|-]
+            [--source REPO] [--event-id ID] [--token TOKEN] [--api-url URL]
+            [--dry-run]
+repo-connect [--manifest PATH] [--json] doctor [--live] [--token TOKEN]
+            [--api-url URL]
 ```
 
-- `validate`: parse/validate manifest; exit 2 on config errors.
-- `topics`: list topics and resolved subscribers.
-- `render`: print a receiver workflow for a manifest topic.
+- `validate`: parse/validate manifest; exit 2 on config errors. `--json` emits
+  `{ok, org, topics, subscription_count}`.
+- `topics`: list topics and resolved subscribers. `--json` emits `{org, topics}`.
+- `render`: print a receiver workflow for a manifest topic. Rendered workflows
+  include `run-name: "<topic> ${{ github.event.client_payload.id }}"` by default.
+  `--all` renders every topic; `--output-dir DIR` writes deterministic
+  `on-<slug>.yml` files and prints their paths.
 - `publish`: fan out to all subscribers, attempt every target, exit 1 if any
-  delivery fails. `--dry-run` prints targets and envelope without calling GitHub.
+  delivery fails. Prints `event id: <id>` (set yours with `--event-id`).
+  `--json` emits `{ok, event, deliveries}`; `--dry-run` prints a JSON
+  plan with `event_id`, `event_type`, `targets`, and `client_payload`.
+- `doctor`: offline checks (manifest + render) and with `--live` checks repo
+  access/default branch and receiver workflow trigger presence using a token
+  (read-only; never dispatches). Exit 1 if any check fails; 2 on missing live token.
 - Defaults: `--manifest` = `$REPO_CONNECT_MANIFEST` or `./repo-connect.toml`;
   `--source` = `$GITHUB_REPOSITORY`; `--api-url` = `$GITHUB_API_URL` or
-  `https://api.github.com`.
+  `https://api.github.com`; token = `--token`, `$REPO_CONNECT_TOKEN`, `$GITHUB_TOKEN`.
 
 See [`docs/API.md`](docs/API.md#cli-reference) for options, exit codes, and
 delivery semantics (best-effort per target, no retries/dedupe yet).

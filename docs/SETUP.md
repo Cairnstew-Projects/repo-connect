@@ -148,10 +148,23 @@ repo-connect render repo.released --manifest repo-connect.toml \
 
 It listens for `repository_dispatch` type `repo.released`, logs
 `github.event.client_payload`, and starts with `permissions: contents: read`.
-Add your handling steps after the logging step. The event payload is available
-to steps as `github.event.client_payload` and the topic as
-`github.event.action`. Add `run-name` if you want the event id in the Actions
-run title, e.g. `run-name: "repo.released ${{ github.event.client_payload.id }}"`.
+Generated workflows already set `run-name: "repo.released
+${{ github.event.client_payload.id }}"` so Actions runs are traceable to the
+event id; edit freely if you prefer another title. Add your handling steps after
+the logging step. The event payload is available to steps as
+`github.event.client_payload` and the topic as `github.event.action`.
+
+Before going live, run the read-only wiring check:
+
+```sh
+repo-connect doctor --manifest repo-connect.toml --live
+# or JSON:
+repo-connect doctor --manifest repo-connect.toml --live --json
+```
+
+`doctor` validates the manifest and rendering offline; `--live` additionally
+checks each subscriber repository, its default branch, and that a workflow file
+contains `repository_dispatch` plus the topic string (no dispatch is sent).
 
 The workflow file must exist on the default branch before GitHub will run it.
 

@@ -11,6 +11,7 @@ from .dispatch import (
     Transport,
     publish,
 )
+from .doctor import Check, DoctorReport, GitHubReadError, run_doctor
 from .event import (
     MAX_CLIENT_PAYLOAD_BYTES,
     MAX_CLIENT_PAYLOAD_PROPERTIES,
@@ -20,7 +21,7 @@ from .event import (
     validate_topic,
 )
 from .manifest import ManifestError, RepoRef, Topic, Topology
-from .render import render_receiver_workflow
+from .render import render_receiver_workflow, workflow_filename
 
 __version__ = "0.1.0"
 
@@ -29,7 +30,10 @@ __all__ = [
     "DispatchError",
     "Event",
     "EventError",
+    "GitHubReadError",
     "GitHubTransport",
+    "Check",
+    "DoctorReport",
     "MAX_CLIENT_PAYLOAD_BYTES",
     "MAX_CLIENT_PAYLOAD_PROPERTIES",
     "MAX_EVENT_TYPE_LENGTH",
@@ -42,6 +46,8 @@ __all__ = [
     "Transport",
     "publish",
     "render_receiver_workflow",
+    "run_doctor",
     "validate_topic",
+    "workflow_filename",
     "__version__",
 ]

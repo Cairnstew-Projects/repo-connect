@@ -79,13 +79,20 @@ uses `action` as topic if `topic` is absent, and raises `EventError` if
 returns YAML with:
 
 - `name` defaulting to `repo-connect: <topic>`;
+- `run-name` defaulting to `<topic> ${{ github.event.client_payload.id }}` so
+  Runs are searchable by event id;
 - `on: repository_dispatch: types: [<quoted topic>]`;
 - `permissions: contents: read`;
 - one job logging `github.event.action` and `github.event.client_payload`.
 
+`workflow_filename(topic)` returns the deterministic `on-<slug>.yml` name used
+by `render --output-dir`.
+
 The CLI `render` command validates that the topic exists in the manifest before
-printing. The generated file is a starting point; add handling steps after the
-logging step. The renderer does not include checkout or arbitrary user steps.
+printing. `render --all` renders every topic; `--output-dir DIR` writes files
+and prints their paths; `--name` applies only to a single topic. The generated
+file is a starting point; add handling steps after the logging step. The
+renderer does not include checkout or arbitrary user steps.
 
 ## CLI reference
 
@@ -93,16 +100,18 @@ logging step. The renderer does not include checkout or arbitrary user steps.
 repo-connect [--version] [--manifest PATH] COMMAND ...
 ```
 
-Global `--manifest` defaults to `$REPO_CONNECT_MANIFEST` or
-`./repo-connect.toml`; subcommands also accept `--manifest` after the command
+Global options: `--manifest` defaults to `$REPO_CONNECT_MANIFEST` or
+`./repo-connect.toml`; `--json` emits machine-readable output on stdout for
+supported commands. Subcommands also accept both flags after the command
 (overrides the global value).
 
 | Command | Arguments / options | Behavior |
 | --- | --- | --- |
-| `validate` | `--manifest` | Parse/validate manifest; print `ok: N topic(s), M subscription(s) in org X`; exit 2 on error |
-| `topics` | `--manifest` | Print `<topic>\t<comma-separated resolved subscribers>` per topic |
-| `render TOPIC` | `--name NAME`, `--runs-on LABEL`, `--manifest` | Validate topic exists; print receiver workflow YAML |
-| `publish TOPIC` | `--payload JSON\|@FILE\|-` (default `{}`), `--source REPO`, `--token TOKEN`, `--api-url URL`, `--dry-run`, `--manifest` | Create `Event`, resolve subscribers, dispatch. `--source` defaults to `$GITHUB_REPOSITORY`; `--api-url` defaults to `$GITHUB_API_URL` or `https://api.github.com`; `--dry-run` prints JSON (`event_type`, `targets`, `client_payload`) without network/token |
+| `validate` | `--manifest`, `--json` | Parse/validate manifest; human summary or JSON `{ok, org, topics, subscription_count}`; exit 2 on error |
+| `topics` | `--manifest`, `--json` | Human `<topic>\t<subscribers>` lines or JSON `{org, topics:[{name, subscribers}]}` |
+| `render` | `TOPIC` or `--all`; `--name NAME` (single topic only), `--runs-on LABEL`, `--output-dir DIR`, `--manifest`, `--json` | Validate topic(s) exist; print/write receiver YAML. `--output-dir` writes `on-<slug>.yml`; `--json` emits `{workflows:[{topic, path, workflow}]}` |
+| `publish TOPIC` | `--payload JSON\|@FILE\|-` (default `{}`), `--source REPO`, `--event-id ID`, `--token TOKEN`, `--api-url URL`, `--dry-run`, `--manifest`, `--json` | Create `Event`, resolve subscribers, dispatch. `--source` defaults to `$GITHUB_REPOSITORY`; `--event-id` overrides generated UUID; `--api-url` defaults to `$GITHUB_API_URL` or `https://api.github.com`; `--dry-run` prints JSON `{event_id, event_type, targets, client_payload}` without network/token |
+| `doctor` | `--live`, `--token TOKEN`, `--api-url URL`, `--manifest`, `--json` | Offline checks `manifest` + `render`; `--live` also checks each subscriber repo accessibility/default branch and receiver workflow presence on the default branch via read-only GitHub API calls (heuristic text match for `repository_dispatch` and the topic). Exit 1 if any check fails, 2 for missing live token |
 
 `publish` behavior:
 
@@ -110,8 +119,9 @@ Global `--manifest` defaults to `$REPO_CONNECT_MANIFEST` or
   exits 2 with `error: no GitHub token...`.
 - Payload: JSON object; `@path` reads a file; `-` reads stdin; non-object or
   invalid JSON raises `EventError` (exit 2).
-- Prints `ok   <repo>` per successful delivery; failures go to stderr as
-  `fail <repo>: <error>`; exits `1` if any delivery failed.
+- Prints `event id: <id>` and `ok   <repo>` per successful delivery; failures go
+  to stderr as `fail <repo>: <error>`; exits `1` if any delivery failed.
+- `--json` prints `{ok, event:{id, topic, source, sent_at, data}, deliveries:[{repo, ok, status, error}]}` on stdout (no human lines).
 - Zero subscribers is impossible in a manifest (topics require non-empty
   subscribers); if encountered, prints `no subscribers for topic ...` and exits 0.
 - Manifest/event/config errors: print `error: ...` to stderr and exit 2.
@@ -136,7 +146,11 @@ Exports from `repo_connect`:
 - `PublishResult` (`event`, `deliveries`, `.ok`, `.failures`, `.delivered_to`,
   `.raise_for_failures()`) and `DeliveryResult` (`repo`, `status`, `error`,
   `.ok`).
-- `render_receiver_workflow(...)`.
+- `render_receiver_workflow(...)`, `workflow_filename(topic)`.
+- `run_doctor(topology, *, live=False, token=None, api_url=..., timeout=30.0)`
+  returning `DoctorReport` (`org`, `checks`, `.ok`, `.to_dict()`) with `Check`
+  entries (`name`, `ok`, `message`, `details`); `GitHubReadError` for failed
+  read-only API calls.
 - Errors: `EventError`, `ManifestError`, `DispatchError`, `PublishError`.
 
 ### Transport / delivery semantics
