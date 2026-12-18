@@ -123,11 +123,12 @@ after the command (overrides the global value). Auth flags on
 | `topics` | `--manifest`, `--json` | Human `<topic>\t<subscribers>` lines or JSON `{org, topics:[{name, subscribers}]}` |
 | `render` | `TOPIC` or `--all`; `--name NAME` (single topic only), `--runs-on LABEL`, `--output-dir DIR`, `--manifest`, `--json` | Validate topic(s) exist; print/write receiver YAML. `--output-dir` writes `on-<slug>.yml`; `--json` emits `{workflows:[{topic, path, workflow}]}` |
 | `publish TOPIC` | `--payload JSON\|@FILE\|-` (default `{}`), `--source REPO`, `--event-id ID`, `--token TOKEN`, `--api-url URL`, `--retries N`, `--max-workers N`, `--report PATH`, `--wait`, `--wait-timeout SECS`, `--dry-run`, auth flags, `--manifest`/remote, `--json` | Create `Event`, resolve subscribers, dispatch. `--source` defaults to `$GITHUB_REPOSITORY`; `--event-id` overrides generated UUID; `--api-url` defaults to `$GITHUB_API_URL` or `https://api.github.com`; `--dry-run` prints JSON `{event_id, event_type, targets, client_payload}` without network/token; `--wait` polls subscriber runs by event id and adds `verification` to JSON / `verified` lines to human output; `--max-workers` bounds concurrency; `--report` writes JSON receipt |
-| `doctor` | `--live`, `--token`, auth flags, `--api-url URL`, `--manifest`/remote, `--json` | Offline checks `manifest` + `render`; `--live` also checks subscriber repo access/default branch and receiver workflow presence on the default branch via read-only GitHub API calls (heuristic text match for `repository_dispatch` and the topic). Exit 1 if any check fails, 2 for missing live token |
+| `doctor` | `--live`, `--token`, auth flags, `--api-url URL`, `--manifest`/remote, `--json` | Offline checks `manifest` + `render`, plus cross-org `scope` notice when applicable; `--live` also checks subscriber repo access/default branch, receiver workflow presence on the default branch, and App installation coverage (`installation/repositories`; skipped as ok for non-App tokens). Read-only. Exit 1 if any check fails, 2 for missing live token |
 | `verify TOPIC --event-id ID` | `--token`, auth flags, `--api-url URL`, `--timeout SECS`, `--interval SECS`, `--manifest`/remote, `--json` | Wait for each subscriber workflow run whose display title contains the event id; report `ok`, run id/url, status, conclusion; exit 1 on any failed/missing/timeout |
 | `init` | `--force`, `--manifest PATH`, `--json` | Write starter `repo-connect.toml`; refuses existing file unless `--force` |
 | `schema` | `--output PATH` | Print or write the manifest JSON Schema (`manifest_schema()` / `schema/repo-connect.schema.json`) |
 | `route TOPIC` | `--manifest`/remote, `--json` | Print resolved subscriber list for the topic |
+| `check-workflows` | `--dir DIR` (default `.github/workflows`), `--manifest`/remote, `--json` | Check local `.yml`/`.yaml` files contain `repository_dispatch` + the topic string for every manifest topic; exit 1 on missing match |
 
 `publish` behavior:
 
@@ -174,7 +175,8 @@ Exports from `repo_connect`:
 - `run_doctor(topology, *, live=False, token=None, api_url=..., timeout=30.0)`
   returning `DoctorReport` (`org`, `checks`, `.ok`, `.to_dict()`) with `Check`
   entries (`name`, `ok`, `message`, `details`); `GitHubReadError` for failed
-  read-only API calls.
+  read-only API calls. `check_local_workflows(topology, directory)` returns a
+  `DoctorReport` for local workflow files.
 - Auth (`repo_connect.auth`, also exported): `TokenProvider` protocol,
   `StaticTokenProvider`, `GitHubAppTokenProvider(app_id, private_key,
   installation_id=None, owner=None, ...)`, `make_app_jwt`, `load_private_key`,

@@ -19,7 +19,7 @@ from .dispatch import (
     Transport,
     publish,
 )
-from .doctor import Check, DoctorReport, GitHubReadError, run_doctor
+from .doctor import Check, DoctorReport, GitHubReadError, check_local_workflows, run_doctor
 from .event import (
     MAX_CLIENT_PAYLOAD_BYTES,
     MAX_CLIENT_PAYLOAD_PROPERTIES,
@@ -64,6 +64,7 @@ __all__ = [
     "publish",
     "render_receiver_workflow",
     "run_doctor",
+    "check_local_workflows",
     "validate_topic",
     "verify_event",
     "wait_for_run",

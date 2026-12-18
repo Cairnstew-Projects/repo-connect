@@ -35,11 +35,11 @@ Status legend: **DONE** = implemented in this tranche; **NEXT** = next tranche;
 | # | Item | Status | Notes |
 | --- | --- | --- | --- |
 | 10 | `publish --wait`/`verify` command | DONE | `verify.py` (`wait_for_run`, `verify_event`, `RunCheck`), CLI `verify TOPIC --event-id ID`, `publish --wait [--wait-timeout]`; matches subscriber run display title by event id, polls completion. Tested live. |
-| 11 | `plan` / `route` / workflow drift check | PARTIAL | `repo-connect route TOPIC` implemented (human/JSON subscriber resolution); workflow drift check remains NEXT. |
+| 11 | `plan` / `route` / workflow drift check | DONE | `repo-connect route TOPIC` (human/JSON subscriber resolution) + `repo-connect check-workflows [--dir DIR] [--json]` local workflow drift check; `publish --dry-run` covers plan previews. |
 | 12 | Retries/backoff, rate limits, bounded concurrency | DONE | `GitHubTransport` retries 429/500/502/503/504/network with exponential backoff + `Retry-After` (`--retries`); `publish(max_workers=N)` bounded thread pool preserves manifest order (`--max-workers`). |
 | 13 | Receiver composite action/helper | DONE | `receiver/action.yml` validates envelope and exposes `topic`, `event_id`, `source`, `sent_at`, `data`; test subscriber uses it live. |
 | 14 | Structured `publish` receipt/report files | DONE | `publish --report PATH` writes JSON receipt (`ok`, event, deliveries, verification); atomically shaped same as JSON output. |
-| 15 | `doctor` deeper checks | NEXT | Token scope/installation coverage heuristics, workflow default-branch verification, cross-org warnings, manifest remote source checks. |
+| 15 | `doctor` deeper checks | DONE | Cross-org scope notice, local workflow drift check (`check-workflows`), App installation coverage check/skip, repo/default-branch/trigger checks; read-only. |
 
 ## P2 — ecosystem and future
 

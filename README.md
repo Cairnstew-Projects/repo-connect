@@ -255,6 +255,7 @@ repo-connect [--manifest ...] [--json] verify TOPIC --event-id ID
 repo-connect [--manifest PATH] init [--force]
 repo-connect schema [--output PATH]
 repo-connect [--manifest ...] [--json] route TOPIC
+repo-connect [--manifest ...] [--json] check-workflows [--dir DIR]
 ```
 
 Remote manifest flags: `--manifest-repo owner/name` (or
@@ -283,6 +284,10 @@ API instead of a local path.
 - `verify TOPIC --event-id ID`: standalone run verification against subscribers'
   Actions runs; exit 1 on failure/timeout.
 - `route TOPIC`: list resolved subscribers for a topic (human or `--json`).
+- `check-workflows [--dir DIR]`: locally check that workflow files contain
+  `repository_dispatch` for every manifest topic (default `.github/workflows`).
+- `doctor` also reports cross-org subscribers and, with an App installation
+  token, checks installation repo coverage.
 - `init [--force]`: write a starter manifest to `--manifest` path.
 - `schema [--output PATH]`: print/write the manifest JSON Schema (also checked in
   at `schema/repo-connect.schema.json`).

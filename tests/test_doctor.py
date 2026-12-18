@@ -45,6 +45,8 @@ def test_live_doctor_checks_repo_and_workflow(monkeypatch) -> None:
         calls.append(path)
         if path == "repos/Org/sub":
             return {"default_branch": "main"}
+        if path == "installation/repositories?per_page=100":
+            return {"repositories": [{"full_name": "Org/sub"}], "total_count": 1}
         if path == "repos/Org/sub/contents/.github/workflows?ref=main":
             return [
                 {
@@ -68,7 +70,10 @@ def test_live_doctor_checks_repo_and_workflow(monkeypatch) -> None:
     )
     assert workflow_check.ok
     assert workflow_check.details["workflow"] == ".github/workflows/on-release.yml"
-    assert len(calls) == 3
+    assert len(calls) == 4
+    installation = next(c for c in report.checks if c.name == "installation")
+    assert installation.ok
+    assert installation.details["covered"] == ["Org/sub"]
 
 
 def test_live_doctor_reports_missing_topic_match(monkeypatch) -> None:
@@ -78,6 +83,8 @@ def test_live_doctor_reports_missing_topic_match(monkeypatch) -> None:
     def fake_get_json(api_url, path, token, timeout):
         if path == "repos/Org/sub":
             return {"default_branch": "main"}
+        if path == "installation/repositories?per_page=100":
+            return {"repositories": [{"full_name": "Org/sub"}], "total_count": 1}
         if "contents/.github/workflows?" in path:
             return [
                 {
@@ -123,3 +130,57 @@ def test_doctor_report_serialises_checks() -> None:
         "org": "Org",
         "checks": [{"name": "x", "ok": True, "message": "fine", "details": {"a": 1}}],
     }
+
+
+def test_doctor_reports_cross_org_scope() -> None:
+    topology = Topology.from_toml(
+        'org = "Org"\n[[topics]]\nname = "x"\nsubscribers = ["sub", "Other/repo"]\n'
+    )
+    report = run_doctor(topology)
+    scope = next(c for c in report.checks if c.name == "scope")
+    assert scope.ok
+    assert scope.details["cross_org"] == ["Other/repo"]
+
+
+def test_live_doctor_reports_missing_installation_coverage(monkeypatch) -> None:
+    topology = Topology.from_toml(MANIFEST)
+
+    def fake_get_json(api_url, path, token, timeout):
+        if path == "repos/Org/sub":
+            return {"default_branch": "main"}
+        if path == "installation/repositories?per_page=100":
+            return {"repositories": [{"full_name": "Org/other"}], "total_count": 1}
+        if "contents/.github/workflows?" in path:
+            return [{"type": "file", "name": "w.yml", "path": ".github/workflows/w.yml"}]
+        return {"content": base64.b64encode(b"repository_dispatch release").decode()}
+
+    monkeypatch.setattr(doctor_module, "_get_json", fake_get_json)
+    report = run_doctor(topology, live=True, token="tok")
+    assert not report.ok
+    check = next(c for c in report.checks if c.name == "installation")
+    assert check.ok is False
+    assert check.details["missing"] == ["Org/sub"]
+
+
+def test_check_local_workflows(tmp_path) -> None:
+    topology = Topology.from_toml(MANIFEST)
+    workflows = tmp_path / ".github" / "workflows"
+    workflows.mkdir(parents=True)
+    (workflows / "on-release.yml").write_text(
+        "on:\n  repository_dispatch:\n    types: [release]\n", encoding="utf-8"
+    )
+    report = doctor_module.check_local_workflows(topology, workflows)
+    assert report.ok
+    assert [c.name for c in report.checks] == ["workflow-dir", "workflow release"]
+
+    (workflows / "on-release.yml").write_text(
+        "on:\n  repository_dispatch:\n    types: [other]\n", encoding="utf-8"
+    )
+    report = doctor_module.check_local_workflows(topology, workflows)
+    assert not report.ok
+    assert report.checks[1].name == "workflow release"
+    assert report.checks[1].ok is False
+
+    missing = doctor_module.check_local_workflows(topology, tmp_path / "nope")
+    assert not missing.ok
+    assert missing.checks[0].name == "workflow-dir"

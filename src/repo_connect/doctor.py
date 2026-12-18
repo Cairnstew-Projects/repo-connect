@@ -9,6 +9,7 @@ import urllib.parse
 import urllib.request
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from .manifest import RepoRef, Topology
@@ -233,6 +234,24 @@ def run_doctor(
             )
         )
 
+    cross_org = sorted(
+        {
+            str(repo)
+            for topic in topology.topics.values()
+            for repo in topic.subscribers
+            if repo.owner != topology.org
+        }
+    )
+    if cross_org:
+        checks.append(
+            Check(
+                "scope",
+                True,
+                f"{len(cross_org)} cross-org subscriber(s): {', '.join(cross_org)}",
+                {"cross_org": cross_org},
+            )
+        )
+
     if live:
         if not token:
             checks.append(
@@ -308,4 +327,164 @@ def run_doctor(
                             {"repo": str(repo), "topic": topic},
                         )
                     )
+        all_subscribers = sorted(
+            {
+                repo
+                for topic in topology.topics.values()
+                for repo in topic.subscribers
+            },
+            key=str,
+        )
+        try:
+            installation = _get_json(
+                api_url,
+                "installation/repositories?per_page=100",
+                token,
+                timeout,
+            )
+        except GitHubReadError as exc:
+            if exc.status in (403, 404):
+                checks.append(
+                    Check(
+                        "installation",
+                        True,
+                        (
+                            "installation coverage skipped (token is not an App "
+                            "installation token or lacks permission)"
+                        ),
+                        {"status": exc.status},
+                    )
+                )
+            else:
+                checks.append(
+                    Check(
+                        "installation",
+                        False,
+                        str(exc),
+                        {"status": exc.status},
+                    )
+                )
+        else:
+            repositories = (
+                installation.get("repositories")
+                if isinstance(installation, dict)
+                else None
+            )
+            if not isinstance(repositories, list):
+                checks.append(
+                    Check(
+                        "installation",
+                        False,
+                        "installation/repositories response has no repositories array",
+                    )
+                )
+            else:
+                covered = {
+                    str(item.get("full_name"))
+                    for item in repositories
+                    if isinstance(item, dict) and item.get("full_name")
+                }
+                wanted = {str(repo) for repo in all_subscribers}
+                missing = sorted(wanted - covered)
+                if missing:
+                    checks.append(
+                        Check(
+                            "installation",
+                            False,
+                            f"installation does not cover subscriber(s): {', '.join(missing)}",
+                            {"missing": missing, "covered": sorted(covered)},
+                        )
+                    )
+                else:
+                    checks.append(
+                        Check(
+                            "installation",
+                            True,
+                            f"installation covers {len(wanted)} subscriber repo(s)",
+                            {
+                                "covered": sorted(wanted & covered),
+                                "total_count": installation.get("total_count")
+                                if isinstance(installation, dict)
+                                else None,
+                            },
+                        )
+                    )
+    return DoctorReport(org=topology.org, checks=tuple(checks))
+
+
+def check_local_workflows(topology: Topology, directory: str | Path) -> DoctorReport:
+    """Check that local workflow files listen for every manifest topic."""
+    root = Path(directory)
+    checks: list[Check] = []
+    if not root.is_dir():
+        checks.append(
+            Check(
+                "workflow-dir",
+                False,
+                f"workflow directory not found: {root}",
+                {"directory": str(root)},
+            )
+        )
+        return DoctorReport(org=topology.org, checks=tuple(checks))
+    files = sorted(
+        path
+        for path in root.iterdir()
+        if path.is_file() and path.suffix in (".yml", ".yaml")
+    )
+    if not files:
+        checks.append(
+            Check(
+                "workflow-dir",
+                False,
+                f"no .yml/.yaml workflow files in {root}",
+                {"directory": str(root), "files": []},
+            )
+        )
+        return DoctorReport(org=topology.org, checks=tuple(checks))
+    texts: dict[str, str] = {}
+    read_errors: list[str] = []
+    for path in files:
+        try:
+            texts[path.name] = path.read_text(encoding="utf-8")
+        except OSError as exc:
+            read_errors.append(f"{path.name}: {exc}")
+    checks.append(
+        Check(
+            "workflow-dir",
+            True,
+            f"{len(texts)} workflow file(s) in {root}",
+            {
+                "directory": str(root),
+                "files": sorted(texts),
+                **({"errors": read_errors} if read_errors else {}),
+            },
+        )
+    )
+    for topic in topology.topic_names:
+        matches = sorted(
+            name
+            for name, text in texts.items()
+            if "repository_dispatch" in text and topic in text
+        )
+        if matches:
+            checks.append(
+                Check(
+                    f"workflow {topic}",
+                    True,
+                    f"trigger found in {', '.join(matches)}",
+                    {"topic": topic, "workflows": matches},
+                )
+            )
+        else:
+            checks.append(
+                Check(
+                    f"workflow {topic}",
+                    False,
+                    (
+                        f"no local workflow in {root} contains "
+                        f"repository_dispatch for topic {topic!r}"
+                    ),
+                    {"topic": topic, "files": sorted(texts)},
+                )
+            )
     return DoctorReport(org=topology.org, checks=tuple(checks))

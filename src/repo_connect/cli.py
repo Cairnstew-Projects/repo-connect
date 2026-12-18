@@ -15,7 +15,7 @@ from .auth import DEFAULT_API_URL as DEFAULT_AUTH_API_URL
 from .auth import AuthError, GitHubAppTokenProvider
 from .dispatch import GitHubTransport, publish
 from .doctor import DEFAULT_API_URL as DEFAULT_DOCTOR_API_URL
-from .doctor import run_doctor
+from .doctor import check_local_workflows, run_doctor
 from .event import Event, EventError
 from .manifest import ManifestError, Topology
 from .render import render_receiver_workflow, workflow_filename
@@ -244,6 +244,17 @@ def _build_parser() -> argparse.ArgumentParser:
     route_parser.add_argument("topic")
     add_common_overrides(route_parser)
     route_parser.set_defaults(func=_cmd_route)
+
+    check_parser = subparsers.add_parser(
+        "check-workflows", help="check local workflow files listen for manifest topics"
+    )
+    check_parser.add_argument(
+        "--dir",
+        default=".github/workflows",
+        help="directory containing workflow YAML files (default: .github/workflows)",
+    )
+    add_common_overrides(check_parser)
+    check_parser.set_defaults(func=_cmd_check_workflows)
     return parser
 
 
@@ -652,6 +663,18 @@ def _cmd_route(args: argparse.Namespace) -> int:
         for repo in subscribers:
             print(f"  {repo}")
     return 0
+
+
+def _cmd_check_workflows(args: argparse.Namespace) -> int:
+    topology = _load_topology(args)
+    report = check_local_workflows(topology, args.dir)
+    if args.json:
+        print(json.dumps(report.to_dict(), indent=2, sort_keys=True))
+    else:
+        for check in report.checks:
+            status = "ok  " if check.ok else "fail"
+            print(f"{status} {check.name}: {check.message}")
+    return 0 if report.ok else 1
 
 
 def main(argv: Sequence[str] | None = None) -> int:

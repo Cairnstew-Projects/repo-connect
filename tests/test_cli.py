@@ -502,3 +502,18 @@ def test_publish_report_file(tmp_path, monkeypatch, capsys) -> None:
     assert report["ok"] is True
     assert report["event"]["id"] == "evt-report"
     assert [d["repo"] for d in report["deliveries"]] == ["Org/a", "Org/b"]
+
+
+def test_check_workflows_cli(tmp_path, capsys) -> None:
+    manifest = _write_manifest(tmp_path)
+    workflows = tmp_path / ".github" / "workflows"
+    workflows.mkdir(parents=True)
+    (workflows / "on-release.yml").write_text(
+        "on:\n  repository_dispatch:\n    types: [release]\n", encoding="utf-8"
+    )
+    assert cli.main(
+        ["check-workflows", "--manifest", str(manifest), "--dir", str(workflows), "--json"]
+    ) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["ok"] is True
+    assert data["checks"][1]["name"] == "workflow release"
