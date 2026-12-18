@@ -6,7 +6,8 @@
 `repo-connect` is a small Python library, CLI, and Nix package. One org-scoped
 TOML manifest maps **topics** to the repositories that subscribe to them.
 Publishers only name a topic; the library resolves subscribers and fans the
-event out over GitHub's REST API. There is no server, database, or queue.
+event out over GitHub's REST API. There is no server, database, queue, or
+daemon.
 
 ```text
 publisher repo ──publish(topic, data)──▶ repo-connect manifest
@@ -17,45 +18,79 @@ publisher repo ──publish(topic, data)──▶ repo-connect manifest
                    (Actions workflow)   (Actions workflow)   (Actions workflow)
 ```
 
+## Documentation index
+
+| Document | Contents |
+| --- | --- |
+| This README | Overview, requirements, quickstart, model, workflow snippets |
+| [`docs/SETUP.md`](docs/SETUP.md) | Full requirement matrix, local/Nix/non-Nix setup, VS Code, GitHub connection setup, auth, test pair, verification checklist, troubleshooting |
+| [`docs/API.md`](docs/API.md) | Manifest schema, event envelope protocol, CLI reference, Python API, delivery semantics |
+| [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) | Nix flake outputs, dev shell/kernel internals, VS Code config, notebook/test details, test repos, layout |
+| [`examples/README.md`](examples/README.md) | Example manifests and smoke notebook |
+
 ## Requirements
 
-- **Nix with flakes enabled** (`nix-command` + `flakes`). The flake supplies
-  the Python environment, tests, CLI, Jupyter kernel and notebook stack — no
-  pip installs or system Python packages are required.
-- **direnv** (optional, recommended) with nix-direnv, so entering the repo
-  loads the dev shell: `direnv allow` once.
-- **VS Code** for notebooks: install the extensions in
-  `.vscode/extensions.json` (`ms-python.python`, `ms-toolsai.jupyter`,
-  `mkhl.direnv`, `jnoortheen.nix-ide`). `.vscode/settings.json` already points
-  the interpreter at `.direnv/python` and the notebook root at the workspace.
-- **For real GitHub dispatch** (not the offline smoke notebook): a GitHub token
-  that can dispatch to every subscriber repository (see
-  [Authentication](#authentication)), and a receiver workflow on each
-  subscriber's default branch.
+| Goal | Required | Optional / notes |
+| --- | --- | --- |
+| Library/CLI locally | Nix with flakes **or** Python ≥ 3.11 | `git`; runtime has **no** third-party deps |
+| Tests/linters | Nix dev shell **or** `pip install -e ".[dev]"` | `pytest`, `ruff`, `mypy` |
+| VS Code notebooks | Nix + flakes, VS Code, extensions in `.vscode/extensions.json` | `direnv` + nix-direnv (recommended); Jupyter stack is in the dev shell |
+| Publishing in GitHub Actions | Manifest; token allowed to dispatch to every subscriber; `REPO_CONNECT_TOKEN` secret; Python ≥ 3.11 runner (or Nix) | `gh` CLI for manual runs/secrets |
+| Receiving events | Actions enabled; receiver workflow on the subscriber's **default branch** | No token needed on the subscriber side |
+| GitHub Enterprise Server | Set `GITHUB_API_URL` or pass `--api-url` (`https://<host>/api/v3`) | Token rules depend on your GHE instance |
+| Live notebook cells | `REPO_CONNECT_LIVE=1` plus `REPO_CONNECT_TOKEN` or `GITHUB_TOKEN` | Token must reach the test subscriber |
+| Trigger test-pair workflow | Secret `REPO_CONNECT_TOKEN` in `repo-connect-test-publisher` | `gh workflow run` or Actions UI |
+
+Nix flake systems: `x86_64-linux`, `aarch64-linux`, `x86_64-darwin`,
+`aarch64-darwin`. The Python package itself works anywhere Python ≥ 3.11 runs.
+See [`docs/SETUP.md`](docs/SETUP.md) for the complete checklist and setup walkthrough.
+
+## Quickstart
+
+### Nix (recommended)
+
+```sh
+nix develop                 # shell with python, CLI, tests, linters, Jupyter kernel
+nix build                   # build package + run tests
+nix run .# -- --help
+repo-connect validate --manifest examples/repo-connect.toml
+```
+
+If you use direnv: `direnv allow` once; entering the directory activates the
+dev shell and creates `.direnv/python` and the **repo-connect** Jupyter kernel.
+
+### Without Nix
+
+```sh
+python3 -m venv .venv && . .venv/bin/activate
+pip install -e ".[dev]"     # Python >= 3.11; runtime has no third-party deps
+repo-connect --version
+pytest
+```
+
+From another project: `pip install "git+https://github.com/Cairnstew-Projects/repo-connect@main"`.
+For notebooks without Nix, also install `ipykernel` and register a kernel:
+`python -m ipykernel install --user --name repo-connect`.
 
 ## Model
 
-- **Org** — every repository defaults to the manifest's `org`; use
-  `owner/repo` only for an explicit exception.
-- **Topic** — a named event type (for example `repo.released`). It is sent as
-  GitHub's `event_type`, so subscribers trigger on it with
+- **Org** — every repository defaults to the manifest's `org`; use `owner/repo`
+  only for an explicit exception.
+- **Topic** — a named event type (for example `repo.released`), sent as
+  GitHub's `event_type`. Subscribers trigger on it with
   `on: repository_dispatch: types: [repo.released]`.
 - **Subscriber** — a repository in the manifest that listens for a topic. A
   topic's `subscribers` array is the fan-out list.
-- **Event** — `repo-connect`'s envelope placed in `client_payload`:
+- **Event** — the envelope placed in `client_payload`:
   `{ "id", "topic", "source", "sent_at", "data" }`. The same envelope and event
-  id are delivered to every subscriber. Your JSON goes under `data` (the
-  envelope uses five top-level properties; GitHub allows ten and fewer than
-  64 KB).
+  id go to every subscriber. Your JSON lives under `data`; the envelope uses five
+  top-level properties (GitHub allows ten) and must be < 64 KB.
 
 Publishers are not registered: any repository with a suitable token can publish
-any topic. Adding a connection is editing the manifest and adding a receiver
+any topic. Adding a connection means editing the manifest and adding a receiver
 workflow to the subscriber.
 
 ## Manifest
-
-Put `repo-connect.toml` wherever your workflows can check it out (usually a
-small central repo or the publisher repo):
 
 ```toml
 org = "Cairnstew-Projects"
@@ -69,62 +104,69 @@ name = "upstream.changed"
 subscribers = ["tickerkit", "ticker-ml", "researcher-python"]
 ```
 
-Subscriber entries without `/` resolve to `org/entry`. Explicit `owner/repo`
-entries are allowed for cross-org targets. Unknown keys, duplicate topics,
-duplicate subscribers, invalid repository references, and invalid topic names
-are rejected when the manifest is loaded.
+- Subscriber entries without `/` resolve to `org/entry`; explicit `owner/repo`
+  works for cross-org targets.
+- Topics: 1–100 chars, start/end alphanumeric, may contain `. _ : - /`.
+- Unknown keys, duplicate topics/subscribers, empty subscriber lists, invalid
+  repo refs, and invalid topic names fail at load time with `ManifestError`.
+- Full schema/validation table: [`docs/API.md`](docs/API.md#manifest-repo-connecttoml).
 
-## Minimal setup
+## Minimal GitHub setup
 
 ### 1. Subscriber: add a receiver workflow
 
-Print a minimal workflow and commit it to the subscriber repository:
+Render and commit the generated workflow to the subscriber's default branch:
 
 ```sh
-repo-connect render repo.released > .github/workflows/on-repo-released.yml
+repo-connect render repo.released --manifest repo-connect.toml \
+  > .github/workflows/on-repo-released.yml
 ```
 
-Generated output:
+It triggers on `repository_dispatch` type `repo.released`, logs
+`github.event.client_payload`, and starts with `permissions: contents: read`.
+Add your handling steps after the logging step (receivers can parse the envelope
+with `Event.from_client_payload(...)`).
 
-```yaml
-# Minimal repo-connect receiver workflow for topic repo.released.
-name: "repo-connect: repo.released"
-on:
-  repository_dispatch:
-    types:
-      - "repo.released"
-permissions:
-  contents: read
-jobs:
-  handle:
-    runs-on: "ubuntu-latest"
-    steps:
-      - name: Log repo-connect event
-        env:
-          REPO_CONNECT_TOPIC: ${{ github.event.action }}
-          REPO_CONNECT_PAYLOAD: ${{ toJSON(github.event.client_payload) }}
-        run: |
-          echo "repo-connect topic: $REPO_CONNECT_TOPIC"
-          printf '%s\n' "$REPO_CONNECT_PAYLOAD"
-        # Add your handling steps below.
+### 2. Authentication: token and secret
+
+The token needs write access to repository contents on **every subscriber**
+(`POST /repos/{owner}/{repo}/dispatches`):
+
+- classic PAT: `repo` scope;
+- fine-grained PAT: `Contents: read and write` on each subscriber;
+- GitHub App installation token: `Contents: read and write` on each subscriber.
+
+The automatic `GITHUB_TOKEN` is scoped to the publishing repo and cannot
+dispatch to other repositories. Store the token as `REPO_CONNECT_TOKEN`:
+
+```sh
+gh secret set REPO_CONNECT_TOKEN --repo Cairnstew-Projects/my-publisher
 ```
 
-The workflow must exist on the repository's default branch. Add your handling
-steps after the logging step.
+CLI lookup order: `--token`, `$REPO_CONNECT_TOKEN`, then `$GITHUB_TOKEN`.
 
-### 2. Publisher: dispatch an event
-
-From a workflow (check out the manifest and install `repo-connect` first):
+### 3. Publisher: dispatch an event
 
 ```yaml
+- uses: actions/checkout@v4
+
+- uses: actions/setup-python@v5
+  with:
+    python-version: "3.12"
+
+- run: python -m pip install "git+https://github.com/Cairnstew-Projects/repo-connect@main"
+
 - name: Publish repo.released
   env:
     REPO_CONNECT_TOKEN: ${{ secrets.REPO_CONNECT_TOKEN }}
     GITHUB_REPOSITORY: ${{ github.repository }}
+    PAYLOAD: ${{ inputs.payload }}
   run: |
+    repo-connect validate --manifest repo-connect.toml
     repo-connect publish repo.released \
       --manifest repo-connect.toml \
-      --payload '{"version":"1.2.3"}'
+      --source "$GITHUB_REPOSITORY" \
+      --payload "$PAYLOAD"
 ```
 
 Or from Python:
@@ -133,49 +175,25 @@ Or from Python:
 from repo_connect import Event, GitHubTransport, Topology, publish
 
 topology = Topology.load("repo-connect.toml")
-event = Event(
-    topic="repo.released",
-    source="Cairnstew-Projects/tickerkit",
-    data={"version": "1.2.3"},
-)
+event = Event(topic="repo.released", source="Cairnstew-Projects/tickerkit",
+              data={"version": "1.2.3"})
 result = publish(topology, event, transport=GitHubTransport(token))
 for delivery in result.deliveries:
     print(delivery.repo, delivery.ok, delivery.error)
 result.raise_for_failures()
 ```
 
-Or dry-run locally without a token or network call:
+Dry-run locally (no token, no network):
 
 ```sh
-repo-connect publish repo.released --dry-run --payload '{"version":"1.2.3"}'
+repo-connect publish repo.released --manifest repo-connect.toml \
+  --dry-run --payload '{"version":"1.2.3"}'
 ```
 
-Receivers can parse the envelope back in Python:
+Full workflow recipes, step summaries, run-name verification, and receiver
+parsing are in [`docs/SETUP.md`](docs/SETUP.md) and [`docs/API.md`](docs/API.md).
 
-```python
-from repo_connect import Event
-
-event = Event.from_client_payload(
-    payload,                       # github.event.client_payload as a dict
-    action=github_event_action,    # github.event.action; optional check
-)
-```
-
-## Authentication
-
-The token must be allowed to dispatch to **every subscriber repository** (the
-`POST /repos/{owner}/{repo}/dispatches` endpoint requires write access to
-repository contents: classic PAT scope `repo`, or a fine-grained PAT / GitHub
-App installation with `Contents: read and write` on the target repositories).
-
-The automatic `GITHUB_TOKEN` is scoped to the workflow's own repository and is
-not enough to dispatch to other repositories. Create a GitHub App installation
-token or PAT and store it as `REPO_CONNECT_TOKEN`.
-
-Token lookup order in the CLI: `--token`, `$REPO_CONNECT_TOKEN`, then
-`$GITHUB_TOKEN`. For GitHub Enterprise set `$GITHUB_API_URL` or `--api-url`.
-
-## CLI
+## CLI summary
 
 ```text
 repo-connect [--manifest PATH] validate
@@ -185,72 +203,67 @@ repo-connect [--manifest PATH] publish TOPIC [--payload JSON|@FILE|-]
             [--source REPO] [--token TOKEN] [--api-url URL] [--dry-run]
 ```
 
-- `validate` parses the manifest and prints a summary; exits `2` on config
-  errors.
-- `topics` lists topics and their resolved subscribers.
-- `render` prints a receiver workflow for a topic declared in the manifest.
-- `publish` fans the event out to all subscribers. It attempts every subscriber
-  even if one fails, prints per-target results, and exits `1` if any delivery
-  failed. `--payload` defaults to `{}`; `@file` reads a file; `-` reads stdin.
-- `--manifest` defaults to `$REPO_CONNECT_MANIFEST` or `./repo-connect.toml`.
-- `--source` defaults to `$GITHUB_REPOSITORY`.
+- `validate`: parse/validate manifest; exit 2 on config errors.
+- `topics`: list topics and resolved subscribers.
+- `render`: print a receiver workflow for a manifest topic.
+- `publish`: fan out to all subscribers, attempt every target, exit 1 if any
+  delivery fails. `--dry-run` prints targets and envelope without calling GitHub.
+- Defaults: `--manifest` = `$REPO_CONNECT_MANIFEST` or `./repo-connect.toml`;
+  `--source` = `$GITHUB_REPOSITORY`; `--api-url` = `$GITHUB_API_URL` or
+  `https://api.github.com`.
 
-## Delivery semantics
-
-- One `Event` = one envelope shared by all subscribers (same `id`, `sent_at`).
-- Fan-out is best-effort per target: a failed dispatch does not stop later
-  targets. Each target yields a `DeliveryResult` (`status`, `error`, `ok`).
-- GitHub returns `204 No Content` on success; network errors and non-2xx
-  responses become `DispatchError` entries.
-- No retries, persistence, or deduplication yet; the event `id` is there so a
-  future retry layer can deduplicate.
-- `repository_dispatch` runs the subscriber workflow from its default branch.
-
-## Nix
-
-```sh
-nix build                      # package + test run
-nix run .# -- topics --manifest examples/repo-connect.toml
-nix develop                    # full dev/notebook shell (PYTHONPATH=src)
-```
-
-Flake outputs: `packages.default` / `packages.repo-connect`,
-`apps.default`, `overlays.default` (adds `repo-connect` to `pkgs`),
-`devShells.default`, and `checks.default`. The package is a standard
-`buildPythonPackage` with no runtime third-party dependencies.
-
-The dev shell includes `python` (with `PYTHONPATH=src`), `pytest`, `ruff`,
-`mypy`, `pip`, `ipykernel`, `ipywidgets`, `jupyterlab`, `notebook`, `nbformat`,
-`nbconvert`, and `nbclient`.
+See [`docs/API.md`](docs/API.md#cli-reference) for options, exit codes, and
+delivery semantics (best-effort per target, no retries/dedupe yet).
 
 ## VS Code + notebooks
 
-The dev shell registers a **repo-connect** Jupyter kernel and a stable
-interpreter link, so VS Code uses the flake environment without extra setup:
+1. `direnv allow` (or `nix develop`).
+2. Open the repo in VS Code; install extensions from `.vscode/extensions.json`:
+   `ms-python.python`, `ms-toolsai.jupyter`, `mkhl.direnv`, `jnoortheen.nix-ide`.
+3. `.vscode/settings.json` already selects `${workspaceFolder}/.direnv/python`,
+   sets the notebook root to the workspace, adds `src` to analysis paths, and
+   enables pytest on `tests`.
+4. Open `examples/repo_connect_smoke.ipynb`, choose the **repo-connect** kernel,
+   and Run All. Offline cells need no token; live cells are gated on
+   `REPO_CONNECT_LIVE=1` and a token.
 
-1. Run `direnv allow` (or `nix develop`) in the repo once.
-2. Open the folder in VS Code and accept the recommended extensions.
-3. Select the interpreter `${workspaceFolder}/.direnv/python` if VS Code asks
-   (it is already configured in `.vscode/settings.json`).
-4. Open `examples/repo_connect_smoke.ipynb` and choose the **repo-connect**
-   kernel. Run all cells: it tests the `repo-connect-test-publisher` →
-   `repo-connect-test-subscriber` pair offline (manifest routing, event
-   envelope, workflow trigger, fake-transport fan-out) with no token. The final
-   live cells are opt-in via `REPO_CONNECT_LIVE=1`; they dispatch to the test
-   subscriber and wait for the matching workflow run.
+The flake dev shell provides `python` with `PYTHONPATH=src`, `pytest`, `ruff`,
+`mypy`, `pip`, `ipykernel`, `ipywidgets`, `jupyterlab`, `notebook`, `nbformat`,
+`nbconvert`, and `nbclient`. The shellHook writes `.direnv/python` and links
+`~/.local/share/jupyter/kernels/repo-connect` to the generated kernel spec.
+Kernel internals are in [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md).
 
-The `shellHook` creates `.direnv/python` pointing at the current flake Python
-and links `~/.local/share/jupyter/kernels/repo-connect` to the generated kernel
-spec. The kernel wrapper clears Nix cross-compilation env leftovers and puts
-the repo's `src/` on `PYTHONPATH`, so edits are picked up without reinstalling.
-
-For the browser UI: `nix develop -c jupyter lab examples/repo_connect_smoke.ipynb`.
-To verify the notebook from the CLI:
+Browser UI / headless verification:
 
 ```sh
+nix develop -c jupyter lab examples/repo_connect_smoke.ipynb
 nix develop -c jupyter nbconvert --to notebook --execute \
   examples/repo_connect_smoke.ipynb --stdout > /dev/null
 ```
+
+## Live test pair
+
+Dedicated safe test repositories in `Cairnstew-Projects`:
+
+| Role | Repository | Details |
+| --- | --- | --- |
+| Publisher | `repo-connect-test-publisher` | `repo-connect.toml` maps `repo-connect.test` → subscriber; `.github/workflows/publish-test.yml` runs on `workflow_dispatch` with input `payload`; uses secret `REPO_CONNECT_TOKEN` |
+| Subscriber | `repo-connect-test-subscriber` | `.github/workflows/on-repo-connect-test.yml` listens for `repository_dispatch` `repo-connect.test`, verifies envelope, writes run summary, sets `run-name` to include event id |
+
+Trigger Action-to-Action:
+
+```sh
+gh workflow run publish-test.yml \
+  --repo Cairnstew-Projects/repo-connect-test-publisher \
+  -f payload='{"from":"repo1-action"}'
+gh run list --repo Cairnstew-Projects/repo-connect-test-subscriber --limit 3
+```
+
+The notebook focuses on this pair: manifest routing, envelope round-trip,
+workflow trigger render, fake-transport fan-out, and opt-in live dispatch+verify.
+`examples/test-repos.toml` holds the topology; `examples/repo-connect.toml` is an
+org-wide sample. Full details in [`docs/SETUP.md`](docs/SETUP.md#5-live-test-pair-and-notebook)
+and [`examples/README.md`](examples/README.md).
 
 ## Development
 
@@ -258,47 +271,15 @@ nix develop -c jupyter nbconvert --to notebook --execute \
 nix develop -c pytest
 nix develop -c ruff check src tests
 nix develop -c mypy src
+nix build
 ```
 
-Layout:
+Tests are offline (41 tests) and monkeypatch `urlopen` for transport tests.
+See [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) for layout, dev shell/kernel
+internals, extension points, and test-repo workflow details.
 
-```text
-src/repo_connect/event.py       Event envelope + GitHub limits
-src/repo_connect/manifest.py    Topology manifest model + validation
-src/repo_connect/dispatch.py    Transport, GitHub REST client, fan-out
-src/repo_connect/render.py      Receiver workflow rendering
-src/repo_connect/cli.py         argparse CLI
-nix/default.nix                 Nix package
-.envrc / .vscode/               direnv + VS Code notebook setup
-examples/repo_connect_smoke.ipynb  offline notebook walkthrough
-```
+## Troubleshooting
 
-## Example
-
-See [`examples/repo-connect.toml`](examples/repo-connect.toml) for an
-org-wide sample covering the `Cairnstew-Projects` repositories.
-
-The org also has a dedicated live test pair:
-
-- `Cairnstew-Projects/repo-connect-test-publisher` — manifest side
-- `Cairnstew-Projects/repo-connect-test-subscriber` — workflow listening on
-  `repo-connect.test`
-- [`examples/test-repos.toml`](examples/test-repos.toml) — topology mapping
-  `repo-connect.test` to the test subscriber
-
-The smoke notebook focuses on the two test repositories: it routes
-`repo-connect.test` from the publisher to the subscriber, checks the envelope
-and rendered receiver, does an offline fake-transport fan-out, and its opt-in
-live cells dispatch a real event and wait for the subscriber workflow run to
-succeed.
-
-The publisher repository also has a `workflow_dispatch` action,
-`.github/workflows/publish-test.yml`, which installs `repo-connect` from this
-repository's `main` branch and dispatches `repo-connect.test` using the
-`REPO_CONNECT_TOKEN` repository secret:
-
-```sh
-gh workflow run publish-test.yml \
-  --repo Cairnstew-Projects/repo-connect-test-publisher \
-  -f payload='{"from":"repo1-action"}'
-```
+Common fixes (no token, 403/404 from GitHub, workflow not running, kernel
+missing, wrong interpreter, payload limits) are documented in
+[`docs/SETUP.md`](docs/SETUP.md#7-troubleshooting).
