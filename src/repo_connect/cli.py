@@ -142,6 +142,12 @@ def _build_parser() -> argparse.ArgumentParser:
         help="explicit event id (default: generated UUID4)",
     )
     publish_parser.add_argument(
+        "--retries",
+        type=int,
+        default=2,
+        help="retries for transient GitHub API errors (default: 2)",
+    )
+    publish_parser.add_argument(
         "--token",
         help="GitHub token (default: $REPO_CONNECT_TOKEN or $GITHUB_TOKEN)",
     )
@@ -418,7 +424,7 @@ def _cmd_publish(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 2
-    transport = GitHubTransport(token, api_url=args.api_url)
+    transport = GitHubTransport(token, api_url=args.api_url, retries=args.retries)
     result = publish(topology, event, transport=transport)
 
     verification: tuple[RunCheck, ...] | None = None

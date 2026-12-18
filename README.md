@@ -147,12 +147,48 @@ gh secret set REPO_CONNECT_TOKEN --repo Cairnstew-Projects/my-publisher
 ```
 
 CLI lookup order: `--token`, `$REPO_CONNECT_TOKEN`, then `$GITHUB_TOKEN`.
+`publish`, `doctor --live`, and `verify` can instead mint a GitHub App
+installation token with `--app-id`/`--app-private-key` (or
+`REPO_CONNECT_APP_ID`/`REPO_CONNECT_APP_PRIVATE_KEY`; optional
+`--installation-id`/`REPO_CONNECT_INSTALLATION_ID`, otherwise resolved from the
+manifest `org`). Local App JWT signing uses the `openssl` executable.
 For org-scale pub/sub with many publishers and subscribers, use one installed
 GitHub App and mint short-lived installation tokens in workflows instead of
 creating credentials per repo connection — see
 [`docs/SETUP.md`](docs/SETUP.md#github-app-for-many-repos-recommended).
 
 ### 3. Publisher: dispatch an event
+
+The simplest path is the reusable workflow in this repository:
+
+```yaml
+jobs:
+  publish:
+    uses: Cairnstew-Projects/repo-connect/.github/workflows/publish.yml@main
+    with:
+      topic: repo.released
+      manifest: repo-connect.toml
+      payload: '{"version":"1.2.3"}'
+    secrets:
+      token: ${{ secrets.REPO_CONNECT_TOKEN }}
+```
+
+Or the composite action directly after checkout/setup-python:
+
+```yaml
+- uses: actions/checkout@v4
+- uses: actions/setup-python@v5
+  with:
+    python-version: "3.12"
+- uses: Cairnstew-Projects/repo-connect@main
+  with:
+    topic: repo.released
+    manifest: repo-connect.toml
+    payload: '{"version":"1.2.3"}'
+    token: ${{ secrets.REPO_CONNECT_TOKEN }}
+```
+
+Or inline steps:
 
 ```yaml
 - uses: actions/checkout@v4
@@ -203,16 +239,25 @@ parsing are in [`docs/SETUP.md`](docs/SETUP.md) and [`docs/API.md`](docs/API.md)
 ## CLI summary
 
 ```text
-repo-connect [--manifest PATH] [--json] validate
-repo-connect [--manifest PATH] [--json] topics
-repo-connect [--manifest PATH] [--json] render [TOPIC] [--all]
+repo-connect [--manifest PATH | --manifest-repo OWNER/NAME] [--json] validate
+repo-connect [--manifest PATH | --manifest-repo OWNER/NAME] [--json] topics
+repo-connect [--manifest ...] [--json] render [TOPIC] [--all]
             [--output-dir DIR] [--name NAME] [--runs-on LABEL]
-repo-connect [--manifest PATH] [--json] publish TOPIC [--payload JSON|@FILE|-]
+repo-connect [--manifest ...] [--json] publish TOPIC [--payload JSON|@FILE|-]
             [--source REPO] [--event-id ID] [--token TOKEN] [--api-url URL]
-            [--dry-run]
-repo-connect [--manifest PATH] [--json] doctor [--live] [--token TOKEN]
-            [--api-url URL]
+            [--retries N] [--wait] [--wait-timeout SECS] [--dry-run]
+            [--app-id ID] [--app-private-key PEM] [--installation-id ID]
+repo-connect [--manifest ...] [--json] doctor [--live] [--token TOKEN]
+            [--api-url URL] [--app-id ID] [--app-private-key PEM] ...
+repo-connect [--manifest ...] [--json] verify TOPIC --event-id ID
+            [--token TOKEN] [--api-url URL] [--timeout SECS] [--interval SECS]
 ```
+
+Remote manifest flags: `--manifest-repo owner/name` (or
+`$REPO_CONNECT_MANIFEST_REPO`), `--manifest-ref` (`$REPO_CONNECT_MANIFEST_REF`,
+default `main`), `--manifest-path` (`$REPO_CONNECT_MANIFEST_PATH`, default
+`repo-connect.toml`). These fetch `repo-connect.toml` via the GitHub contents
+API instead of a local path.
 
 - `validate`: parse/validate manifest; exit 2 on config errors. `--json` emits
   `{ok, org, topics, subscription_count}`.
@@ -225,12 +270,18 @@ repo-connect [--manifest PATH] [--json] doctor [--live] [--token TOKEN]
   delivery fails. Prints `event id: <id>` (set yours with `--event-id`).
   `--json` emits `{ok, event, deliveries}`; `--dry-run` prints a JSON
   plan with `event_id`, `event_type`, `targets`, and `client_payload`.
+  `--retries N` retries transient errors (429/5xx/network, honoring
+  `Retry-After`); `--wait [--wait-timeout SECS]` waits for subscriber Actions
+  runs matching the event id and verifies `conclusion == success`.
 - `doctor`: offline checks (manifest + render) and with `--live` checks repo
   access/default branch and receiver workflow trigger presence using a token
   (read-only; never dispatches). Exit 1 if any check fails; 2 on missing live token.
+- `verify TOPIC --event-id ID`: standalone run verification against subscribers'
+  Actions runs; exit 1 on failure/timeout.
 - Defaults: `--manifest` = `$REPO_CONNECT_MANIFEST` or `./repo-connect.toml`;
   `--source` = `$GITHUB_REPOSITORY`; `--api-url` = `$GITHUB_API_URL` or
-  `https://api.github.com`; token = `--token`, `$REPO_CONNECT_TOKEN`, `$GITHUB_TOKEN`.
+  `https://api.github.com`; token = `--token`, `$REPO_CONNECT_TOKEN`,
+  `$GITHUB_TOKEN`, or GitHub App credentials.
 
 See [`docs/API.md`](docs/API.md#cli-reference) for options, exit codes, and
 delivery semantics (best-effort per target, no retries/dedupe yet).

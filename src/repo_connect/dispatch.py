@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import json
+import time
 import urllib.error
 import urllib.request
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -44,12 +45,22 @@ class GitHubTransport:
         *,
         api_url: str = DEFAULT_API_URL,
         timeout: float = DEFAULT_TIMEOUT,
+        retries: int = 2,
+        backoff: float = 1.0,
+        sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         if not isinstance(token, str) or not token:
             raise ValueError("GitHub token must be a non-empty string")
+        if retries < 0:
+            raise ValueError("retries must be >= 0")
+        if backoff < 0:
+            raise ValueError("backoff must be >= 0")
         self._token = token
         self._api_url = api_url.rstrip("/")
         self._timeout = timeout
+        self._retries = retries
+        self._backoff = backoff
+        self._sleep = sleep
 
     def dispatch(
         self, repo: RepoRef, event_type: str, client_payload: Mapping[str, Any]
@@ -59,34 +70,63 @@ class GitHubTransport:
             {"event_type": event_type, "client_payload": dict(client_payload)},
             separators=(",", ":"),
         ).encode("utf-8")
-        request = urllib.request.Request(
-            url,
-            data=body,
-            method="POST",
-            headers={
-                "Accept": "application/vnd.github+json",
-                "Authorization": f"Bearer {self._token}",
-                "Content-Type": "application/json",
-                "User-Agent": "repo-connect",
-                "X-GitHub-Api-Version": API_VERSION,
-            },
-        )
-        try:
-            with urllib.request.urlopen(request, timeout=self._timeout) as response:
-                status = getattr(response, "status", 204)
-                if status not in (200, 201, 202, 204):
-                    raise DispatchError(
-                        repo, f"unexpected GitHub API status {status}", status=status
-                    )
-        except DispatchError:
-            raise
-        except urllib.error.HTTPError as exc:
-            message = _http_error_message(exc)
-            raise DispatchError(repo, message, status=exc.code) from exc
-        except urllib.error.URLError as exc:
-            raise DispatchError(repo, f"request failed: {exc.reason}") from exc
-        except OSError as exc:
-            raise DispatchError(repo, f"request failed: {exc}") from exc
+        attempt = 0
+        while True:
+            request = urllib.request.Request(
+                url,
+                data=body,
+                method="POST",
+                headers={
+                    "Accept": "application/vnd.github+json",
+                    "Authorization": f"Bearer {self._token}",
+                    "Content-Type": "application/json",
+                    "User-Agent": "repo-connect",
+                    "X-GitHub-Api-Version": API_VERSION,
+                },
+            )
+            try:
+                with urllib.request.urlopen(request, timeout=self._timeout) as response:
+                    status = getattr(response, "status", 204)
+                    if status not in (200, 201, 202, 204):
+                        raise DispatchError(
+                            repo, f"unexpected GitHub API status {status}", status=status
+                        )
+                return
+            except DispatchError:
+                raise
+            except urllib.error.HTTPError as exc:
+                retryable = exc.code in (429, 500, 502, 503, 504)
+                if retryable and attempt < self._retries:
+                    delay = _retry_delay(exc, attempt, self._backoff)
+                    self._sleep(delay)
+                    attempt += 1
+                    continue
+                message = _http_error_message(exc)
+                raise DispatchError(repo, message, status=exc.code) from exc
+            except urllib.error.URLError as exc:
+                if attempt < self._retries:
+                    self._sleep(self._backoff * (2**attempt))
+                    attempt += 1
+                    continue
+                raise DispatchError(repo, f"request failed: {exc.reason}") from exc
+            except OSError as exc:
+                raise DispatchError(repo, f"request failed: {exc}") from exc
+
+
+def _retry_delay(
+    exc: urllib.error.HTTPError, attempt: int, backoff: float
+) -> float:
+    retry_after: float | None = None
+    if exc.headers is not None:
+        raw = exc.headers.get("Retry-After")
+        if isinstance(raw, str):
+            try:
+                retry_after = max(0.0, float(raw))
+            except ValueError:
+                retry_after = None
+    if retry_after is not None:
+        return retry_after
+    return backoff * (2.0**attempt)
 
 
 def _http_error_message(exc: urllib.error.HTTPError) -> str:

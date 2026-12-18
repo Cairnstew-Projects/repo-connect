@@ -36,7 +36,7 @@ Status legend: **DONE** = implemented in this tranche; **NEXT** = next tranche;
 | --- | --- | --- | --- |
 | 10 | `publish --wait`/`verify` command | DONE | `verify.py` (`wait_for_run`, `verify_event`, `RunCheck`), CLI `verify TOPIC --event-id ID`, `publish --wait [--wait-timeout]`; matches subscriber run display title by event id, polls completion. Tested live. |
 | 11 | `plan` / `route` / workflow drift check | NEXT | `route TOPIC` shows resolved targets/envelope; `plan` shows what would change; `check-workflows` compares committed receiver workflows against rendered triggers. |
-| 12 | Retries/backoff, rate limits, bounded concurrency | NEXT | Retry 429/5xx with `Retry-After` support; parallel fan-out limit; warn about duplicate dispatch risk (GitHub has no idempotency key). |
+| 12 | Retries/backoff, rate limits, bounded concurrency | PARTIAL | `GitHubTransport` retries (429/500/502/503/504/network), exponential backoff + `Retry-After`, CLI `--retries`; bounded concurrency still NEXT. |
 | 13 | Receiver composite action/helper | NEXT | Validate envelope and expose `topic`, `event_id`, `source`, `data` outputs so receiver workflows stay small. |
 | 14 | Structured `publish` receipt/report files | NEXT | Optional `--report PATH` JSON receipt for CI/audit; stdout remains machine JSON with `--json`. |
 | 15 | `doctor` deeper checks | NEXT | Token scope/installation coverage heuristics, workflow default-branch verification, cross-org warnings, manifest remote source checks. |

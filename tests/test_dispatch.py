@@ -156,3 +156,78 @@ def test_github_transport_maps_url_error(monkeypatch) -> None:
 def test_transport_requires_token() -> None:
     with pytest.raises(ValueError):
         GitHubTransport("")
+
+
+def _http_error(url: str, code: int, body: dict | None = None, headers=None):
+    payload = io.BytesIO(json.dumps(body or {"message": "error"}).encode())
+    return urllib.error.HTTPError(url, code, "error", headers or {}, payload)
+
+
+def test_github_transport_retries_transient_http_error(monkeypatch) -> None:
+    attempts = []
+    sleeps = []
+
+    class FakeResponse:
+        status = 204
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def fake_urlopen(request, timeout):
+        attempts.append(request.full_url)
+        if len(attempts) == 1:
+            raise _http_error(request.full_url, 503)
+        return FakeResponse()
+
+    monkeypatch.setattr(dispatch_module.urllib.request, "urlopen", fake_urlopen)
+    transport = GitHubTransport(
+        "tok", retries=1, backoff=0.5, sleep=sleeps.append
+    )
+    transport.dispatch(RepoRef("Org", "target"), "release", {})
+    assert len(attempts) == 2
+    assert sleeps == [0.5]
+
+
+def test_github_transport_respects_retry_after(monkeypatch) -> None:
+    attempts = []
+    sleeps = []
+
+    class FakeResponse:
+        status = 204
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def fake_urlopen(request, timeout):
+        attempts.append(request.full_url)
+        if len(attempts) == 1:
+            raise _http_error(request.full_url, 429, headers={"Retry-After": "2"})
+        return FakeResponse()
+
+    monkeypatch.setattr(dispatch_module.urllib.request, "urlopen", fake_urlopen)
+    GitHubTransport("tok", retries=1, sleep=sleeps.append).dispatch(
+        RepoRef("Org", "target"), "release", {}
+    )
+    assert sleeps == [2.0]
+
+
+def test_github_transport_does_not_retry_403(monkeypatch) -> None:
+    attempts = []
+
+    def fake_urlopen(request, timeout):
+        attempts.append(request.full_url)
+        raise _http_error(request.full_url, 403)
+
+    monkeypatch.setattr(dispatch_module.urllib.request, "urlopen", fake_urlopen)
+    with pytest.raises(DispatchError) as excinfo:
+        GitHubTransport("tok", retries=3, sleep=lambda _: None).dispatch(
+            RepoRef("Org", "target"), "release", {}
+        )
+    assert excinfo.value.status == 403
+    assert len(attempts) == 1

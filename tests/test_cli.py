@@ -108,7 +108,7 @@ def test_publish_reports_deliveries(tmp_path, monkeypatch, capsys) -> None:
     path = _write_manifest(tmp_path)
 
     class FakeTransport:
-        def __init__(self, token: str, *, api_url: str = "") -> None:
+        def __init__(self, token: str, **kwargs) -> None:
             assert token == "tok"
 
         def dispatch(self, repo, event_type, client_payload) -> None:
@@ -141,7 +141,7 @@ def test_publish_all_success(tmp_path, monkeypatch, capsys) -> None:
     seen = []
 
     class FakeTransport:
-        def __init__(self, token: str, *, api_url: str = "") -> None:
+        def __init__(self, token: str, **kwargs) -> None:
             pass
 
         def dispatch(self, repo, event_type, client_payload) -> None:
@@ -209,7 +209,7 @@ def test_publish_event_id_and_json(tmp_path, monkeypatch, capsys) -> None:
     path = _write_manifest(tmp_path)
 
     class FakeTransport:
-        def __init__(self, token: str, *, api_url: str = "") -> None:
+        def __init__(self, token: str, **kwargs) -> None:
             pass
 
         def dispatch(self, repo, event_type, client_payload) -> None:
@@ -339,7 +339,7 @@ def test_publish_uses_app_token_when_no_static_token(tmp_path, monkeypatch, caps
             return "ghs_app_token"
 
     class FakeTransport:
-        def __init__(self, token: str, *, api_url: str = "") -> None:
+        def __init__(self, token: str, **kwargs) -> None:
             seen["token"] = token
 
         def dispatch(self, repo, event_type, client_payload) -> None:
@@ -416,7 +416,7 @@ def test_publish_wait_and_json(tmp_path, monkeypatch, capsys) -> None:
     seen = {}
 
     class FakeTransport:
-        def __init__(self, token: str, *, api_url: str = "") -> None:
+        def __init__(self, token: str, **kwargs) -> None:
             pass
 
         def dispatch(self, repo, event_type, client_payload) -> None:

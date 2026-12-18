@@ -170,8 +170,29 @@ The workflow file must exist on the default branch before GitHub will run it.
 
 ### Publisher workflow (publisher repo)
 
-Example workflow using the checked-in manifest (pin `@main` to a tag/SHA in
-production):
+The simplest publisher workflow is the reusable workflow from this repository
+(pins should replace `@main` with a tag/SHA for production):
+
+```yaml
+jobs:
+  publish:
+    uses: Cairnstew-Projects/repo-connect/.github/workflows/publish.yml@main
+    with:
+      topic: repo.released
+      manifest: repo-connect.toml
+      payload: '{"version":"1.0.0"}'
+    secrets:
+      token: ${{ secrets.REPO_CONNECT_TOKEN }}
+```
+
+It checks out the caller repo/manifest, sets up Python, optionally mints an App
+token (`app-id`/`owner` inputs + `app-private-key` secret), validates, publishes,
+and exposes `event_id` through the composite action. You can also call
+`uses: Cairnstew-Projects/repo-connect@main` directly after checkout/setup-python
+with `topic`, `manifest`, `payload`, `source`, `token`, `api-url` inputs.
+
+Example inline workflow using the checked-in manifest and Python (pin `@main`
+to a tag/SHA in production):
 
 ```yaml
 name: Publish repo.released
@@ -326,9 +347,25 @@ connection**:
       --payload '{"version":"1.2.3"}'
 ```
 
-`repo-connect` itself does not currently mint App JWTs; it accepts any bearer
-token, so the workflow action (or a small external helper) supplies the
-installation token. For many publishers, template this into a reusable workflow
+`repo-connect` currently accepts any bearer token or mints installation tokens
+itself via optional GitHub App credentials:
+
+```sh
+repo-connect publish repo.released --manifest repo-connect.toml \
+  --app-id "$REPO_CONNECT_APP_ID" \
+  --app-private-key /path/to/app.private-key.pem \
+  --payload '{"version":"1.2.3"}'
+# or env: REPO_CONNECT_APP_ID, REPO_CONNECT_APP_PRIVATE_KEY (path or PEM),
+# optional REPO_CONNECT_INSTALLATION_ID; static tokens take precedence
+```
+
+Local App JWT signing requires the `openssl` executable (RS256 via a temporary
+0600 key file, cleaned up after signing). If no installation id is supplied, the
+provider resolves it from `/orgs/<org>/installation` (falling back to
+`/users/<owner>/installation`) using the manifest `org`. Installation tokens are
+cached in memory until shortly before expiry. In Actions, `actions/create-github-app-token@v2`
+can mint the token instead; both paths are supported. For many publishers,
+template this into a reusable workflow
 or composite action so each publisher repo only supplies topic/payload and the
 manifest. Operational notes:
 
@@ -342,8 +379,9 @@ manifest. Operational notes:
 - `Contents: read and write` is broader than dispatch alone; keep the token out
   of untrusted steps and pin third-party actions. Classic PATs grant even broader
   access and require creating/managing credentials yourself.
-- GitHub rate limits apply per token/installation; for large fan-out consider
-  adding concurrency/backoff/retry to a future transport or caller.
+- GitHub rate limits apply per token/installation; transport retries transient
+  errors (429/5xx/network) with exponential backoff and `Retry-After`, while
+  fan-out concurrency remains a future improvement.
 
 ## 5. Live test pair and notebook
 
@@ -384,16 +422,20 @@ export REPO_CONNECT_TOKEN="$(gh auth token)"   # or use GITHUB_TOKEN
 nix develop -c jupyter lab examples/repo_connect_smoke.ipynb
 ```
 
-The notebook's live cells dispatch to the test subscriber, poll the
-subscriber's Actions runs for the event id in `display_title`, wait for
-completion, and assert `conclusion == success`. Leave `REPO_CONNECT_LIVE`
-unset to keep the notebook fully offline. Manual local dispatch:
+Remote manifests from flags/env:
 
 ```sh
-REPO_CONNECT_TOKEN="$(gh auth token)" repo-connect publish repo-connect.test \
-  --manifest examples/test-repos.toml \
-  --source Cairnstew-Projects/repo-connect-test-publisher \
-  --payload '{"from":"local"}'
+repo-connect validate --manifest-repo Cairnstew-Projects/repo-connect-test-publisher \
+  --manifest-path repo-connect.toml --manifest-ref main
+```
+
+Verify a live publish end to end (`publish --wait` or standalone `verify`):
+
+```sh
+repo-connect publish repo-connect.test --manifest examples/test-repos.toml \
+  --token "$REPO_CONNECT_TOKEN" --wait --wait-timeout 90
+repo-connect verify repo-connect.test --manifest examples/test-repos.toml \
+  --event-id <event-id> --token "$REPO_CONNECT_TOKEN"
 ```
 
 ## 6. Definition of done / verification checklist

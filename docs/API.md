@@ -19,6 +19,14 @@ Each `[[topics]]` entry:
 Unknown keys at any level are rejected. `Topology.load(path)` wraps file/TOML
 errors as `ManifestError`. `Topology.from_toml(text)` and
 `Topology.from_dict(data)` are available for tests/embedding.
+`Topology.from_github(repo, path="repo-connect.toml", ref="main", *, token=None,
+api_url=..., timeout=30.0)` fetches the file through the GitHub contents API
+(raw media type) and accepts PEM/public/private-repo tokens; CLI flags are
+`--manifest-repo owner/name` (or env `REPO_CONNECT_MANIFEST_REPO`),
+`--manifest-path` (env `REPO_CONNECT_MANIFEST_PATH`), and `--manifest-ref`
+(env `REPO_CONNECT_MANIFEST_REF`, default `main`). Remote manifest fetches use
+`$REPO_CONNECT_TOKEN`/`$GITHUB_TOKEN` (or a static `--token` on commands that
+have it); App token minting is wired into `publish`/`doctor`/`verify`.
 
 ```toml
 org = "Cairnstew-Projects"
@@ -101,17 +109,22 @@ repo-connect [--version] [--manifest PATH] COMMAND ...
 ```
 
 Global options: `--manifest` defaults to `$REPO_CONNECT_MANIFEST` or
-`./repo-connect.toml`; `--json` emits machine-readable output on stdout for
-supported commands. Subcommands also accept both flags after the command
-(overrides the global value).
+`./repo-connect.toml`; `--manifest-repo owner/name` + `--manifest-ref` +
+`--manifest-path` load a remote manifest instead; `--json` emits machine-readable
+output on stdout for supported commands. Subcommands also accept these flags
+after the command (overrides the global value). Auth flags on
+`publish`/`doctor`/`verify`: `--token`, `--app-id`, `--app-private-key`,
+`--installation-id` (env `REPO_CONNECT_APP_ID`, `REPO_CONNECT_APP_PRIVATE_KEY`,
+`REPO_CONNECT_INSTALLATION_ID`; static token takes precedence over App).
 
 | Command | Arguments / options | Behavior |
 | --- | --- | --- |
 | `validate` | `--manifest`, `--json` | Parse/validate manifest; human summary or JSON `{ok, org, topics, subscription_count}`; exit 2 on error |
 | `topics` | `--manifest`, `--json` | Human `<topic>\t<subscribers>` lines or JSON `{org, topics:[{name, subscribers}]}` |
 | `render` | `TOPIC` or `--all`; `--name NAME` (single topic only), `--runs-on LABEL`, `--output-dir DIR`, `--manifest`, `--json` | Validate topic(s) exist; print/write receiver YAML. `--output-dir` writes `on-<slug>.yml`; `--json` emits `{workflows:[{topic, path, workflow}]}` |
-| `publish TOPIC` | `--payload JSON\|@FILE\|-` (default `{}`), `--source REPO`, `--event-id ID`, `--token TOKEN`, `--api-url URL`, `--dry-run`, `--manifest`, `--json` | Create `Event`, resolve subscribers, dispatch. `--source` defaults to `$GITHUB_REPOSITORY`; `--event-id` overrides generated UUID; `--api-url` defaults to `$GITHUB_API_URL` or `https://api.github.com`; `--dry-run` prints JSON `{event_id, event_type, targets, client_payload}` without network/token |
-| `doctor` | `--live`, `--token TOKEN`, `--api-url URL`, `--manifest`, `--json` | Offline checks `manifest` + `render`; `--live` also checks each subscriber repo accessibility/default branch and receiver workflow presence on the default branch via read-only GitHub API calls (heuristic text match for `repository_dispatch` and the topic). Exit 1 if any check fails, 2 for missing live token |
+| `publish TOPIC` | `--payload JSON\|@FILE\|-` (default `{}`), `--source REPO`, `--event-id ID`, `--token TOKEN`, `--api-url URL`, `--retries N`, `--wait`, `--wait-timeout SECS`, `--dry-run`, auth flags, `--manifest`/remote, `--json` | Create `Event`, resolve subscribers, dispatch. `--source` defaults to `$GITHUB_REPOSITORY`; `--event-id` overrides generated UUID; `--api-url` defaults to `$GITHUB_API_URL` or `https://api.github.com`; `--dry-run` prints JSON `{event_id, event_type, targets, client_payload}` without network/token; `--wait` polls subscriber runs by event id and adds `verification` to JSON / `verified` lines to human output |
+| `doctor` | `--live`, `--token`, auth flags, `--api-url URL`, `--manifest`/remote, `--json` | Offline checks `manifest` + `render`; `--live` also checks subscriber repo access/default branch and receiver workflow presence on the default branch via read-only GitHub API calls (heuristic text match for `repository_dispatch` and the topic). Exit 1 if any check fails, 2 for missing live token |
+| `verify TOPIC --event-id ID` | `--token`, auth flags, `--api-url URL`, `--timeout SECS`, `--interval SECS`, `--manifest`/remote, `--json` | Wait for each subscriber workflow run whose display title contains the event id; report `ok`, run id/url, status, conclusion; exit 1 on any failed/missing/timeout |
 
 `publish` behavior:
 
@@ -121,7 +134,12 @@ supported commands. Subcommands also accept both flags after the command
   invalid JSON raises `EventError` (exit 2).
 - Prints `event id: <id>` and `ok   <repo>` per successful delivery; failures go
   to stderr as `fail <repo>: <error>`; exits `1` if any delivery failed.
-- `--json` prints `{ok, event:{id, topic, source, sent_at, data}, deliveries:[{repo, ok, status, error}]}` on stdout (no human lines).
+- `--wait` waits for each subscriber's Actions run (matched by `event id` in the
+  generated `run-name` display title) and fails if any conclusion is not
+  `success`; `--wait-timeout` controls per-subscriber timeout.
+- `--retries` controls retries for transient errors (429/500/502/503/504 and
+  network errors); retry delay honors `Retry-After` or exponential backoff.
+- `--json` prints `{ok, event:{id, topic, source, sent_at, data}, deliveries:[{repo, ok, status, error}]}` (plus `verification:{ok,runs}` when `--wait`).
 - Zero subscribers is impossible in a manifest (topics require non-empty
   subscribers); if encountered, prints `no subscribers for topic ...` and exits 0.
 - Manifest/event/config errors: print `error: ...` to stderr and exit 2.
@@ -151,7 +169,18 @@ Exports from `repo_connect`:
   returning `DoctorReport` (`org`, `checks`, `.ok`, `.to_dict()`) with `Check`
   entries (`name`, `ok`, `message`, `details`); `GitHubReadError` for failed
   read-only API calls.
-- Errors: `EventError`, `ManifestError`, `DispatchError`, `PublishError`.
+- Auth (`repo_connect.auth`, also exported): `TokenProvider` protocol,
+  `StaticTokenProvider`, `GitHubAppTokenProvider(app_id, private_key,
+  installation_id=None, owner=None, ...)`, `make_app_jwt`, `load_private_key`,
+  `AuthError`. App JWTs use RS256 signed via `openssl` (temp 0600 key file);
+  installation ids resolve from `--installation-id` or org/user installation
+  endpoint; installation access tokens cache until shortly before expiry.
+- Verification (`repo_connect.verify`): `wait_for_run(repo, event_id, *, token,
+  api_url, timeout, poll_interval)`, `verify_event(topology, topic, event_id,
+  *, token, ...)`, `RunCheck.to_dict()`, `VerificationError`. READ-ONLY Actions
+  API; requires `Actions: read` for fine-grained/App tokens.
+- Errors: `EventError`, `ManifestError`, `DispatchError`, `PublishError`,
+  `AuthError`, `VerificationError`, `GitHubReadError`.
 
 ### Transport / delivery semantics
 
@@ -171,9 +200,16 @@ Exports from `repo_connect`:
   200/201/202/204 (GitHub returns 204). HTTP/network errors become
   `DispatchError` (HTTP `status` preserved, message extracted from GitHub JSON
   `message` when possible).
-- No retries, persistence, ordering guarantee, or deduplication layer is
-  implemented; run execution is GitHub Actions' responsibility. `Event.id` is
-  available for future deduplication/idempotency.
+- `GitHubTransport` supports `retries` (default 2), exponential `backoff`
+  (default 1s), and `Retry-After`; transient HTTP 429/500/502/503/504 and network
+  errors retry, while 4xx auth/not-found fail immediately.
+- Fan-out is currently sequential; bounded concurrency is planned.
+- No persistence, ordering guarantee, or deduplication layer is implemented;
+  run execution is GitHub Actions' responsibility. `Event.id` is available for
+  deduplication and is used by `verify`/`--wait` to match runs via `run-name`.
+- `verify_event`/`wait_for_run` read Actions runs (`event=repository_dispatch`)
+  and match `display_title` containing the event id; they wait for
+  `status == completed` and treat conclusion `success` as ok.
 
 ### Library example
 
