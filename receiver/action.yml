@@ -1,0 +1,55 @@
+name: repo-connect receive
+description: Validate a repository_dispatch repo-connect envelope and expose its fields
+outputs:
+  topic:
+    description: Event topic (github.event.action)
+    value: ${{ steps.parse.outputs.topic }}
+  event_id:
+    description: Event envelope id
+    value: ${{ steps.parse.outputs.event_id }}
+  source:
+    description: Source repository from the envelope (may be empty)
+    value: ${{ steps.parse.outputs.source }}
+  sent_at:
+    description: Event UTC timestamp
+    value: ${{ steps.parse.outputs.sent_at }}
+  data:
+    description: JSON string of the event data object
+    value: ${{ steps.parse.outputs.data }}
+runs:
+  using: composite
+  steps:
+    - name: Validate repo-connect event envelope
+      id: parse
+      shell: bash
+      env:
+        REPO_CONNECT_ACTION: ${{ github.event.action }}
+        REPO_CONNECT_PAYLOAD: ${{ toJSON(github.event.client_payload) }}
+      run: |
+        set -euo pipefail
+        python3 -m pip install --quiet "$GITHUB_ACTION_PATH/.."
+        python3 - "$GITHUB_OUTPUT" <<'PY'
+        import json
+        import os
+        import sys
+
+        from repo_connect import Event
+
+        payload = json.loads(os.environ["REPO_CONNECT_PAYLOAD"])
+        action = os.environ.get("REPO_CONNECT_ACTION") or None
+        event = Event.from_client_payload(payload, action=action)
+        outputs = {
+            "topic": event.topic,
+            "event_id": event.id,
+            "source": event.source or "",
+            "sent_at": event.sent_at,
+            "data": json.dumps(dict(event.data), separators=(",", ":"), sort_keys=True),
+        }
+        with open(sys.argv[1], "a", encoding="utf-8") as handle:
+            for key, value in outputs.items():
+                handle.write(f"{key}={value}\n")
+        print(
+            f"repo-connect event ok: topic={event.topic} id={event.id} "
+            f"source={event.source}"
+        )
+        PY

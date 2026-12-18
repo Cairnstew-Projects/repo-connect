@@ -231,3 +231,19 @@ def test_github_transport_does_not_retry_403(monkeypatch) -> None:
         )
     assert excinfo.value.status == 403
     assert len(attempts) == 1
+
+
+def test_publish_concurrency_preserves_order() -> None:
+    topology = Topology.from_toml(MANIFEST)
+    event = Event(topic="release")
+    transport = FakeTransport()
+    result = publish(topology, event, transport=transport, max_workers=3)
+    assert result.ok
+    assert [str(d.repo) for d in result.deliveries] == ["Org/a", "Org/b", "Org/c"]
+    assert len(transport.calls) == 3
+
+
+def test_publish_rejects_invalid_max_workers() -> None:
+    topology = Topology.from_toml(MANIFEST)
+    with pytest.raises(ValueError, match="max_workers"):
+        publish(topology, Event(topic="release"), transport=FakeTransport(), max_workers=0)

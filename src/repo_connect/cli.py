@@ -19,6 +19,7 @@ from .doctor import run_doctor
 from .event import Event, EventError
 from .manifest import ManifestError, Topology
 from .render import render_receiver_workflow, workflow_filename
+from .schema import INIT_MANIFEST_TEMPLATE, manifest_schema
 from .verify import RunCheck, VerificationError, verify_event
 
 DEFAULT_MANIFEST = "repo-connect.toml"
@@ -148,6 +149,16 @@ def _build_parser() -> argparse.ArgumentParser:
         help="retries for transient GitHub API errors (default: 2)",
     )
     publish_parser.add_argument(
+        "--max-workers",
+        type=int,
+        default=1,
+        help="bounded fan-out concurrency (default: 1 = sequential)",
+    )
+    publish_parser.add_argument(
+        "--report",
+        help="write a JSON publish receipt to this path",
+    )
+    publish_parser.add_argument(
         "--token",
         help="GitHub token (default: $REPO_CONNECT_TOKEN or $GITHUB_TOKEN)",
     )
@@ -219,6 +230,20 @@ def _build_parser() -> argparse.ArgumentParser:
     add_auth_options(verify_parser)
     add_common_overrides(verify_parser)
     verify_parser.set_defaults(func=_cmd_verify)
+
+    init_parser = subparsers.add_parser("init", help="write a starter topology manifest")
+    init_parser.add_argument("--force", action="store_true", help="overwrite an existing manifest")
+    add_common_overrides(init_parser)
+    init_parser.set_defaults(func=_cmd_init)
+
+    schema_parser = subparsers.add_parser("schema", help="print the manifest JSON Schema")
+    schema_parser.add_argument("--output", help="write schema JSON to this path")
+    schema_parser.set_defaults(func=_cmd_schema)
+
+    route_parser = subparsers.add_parser("route", help="show subscribers for a topic")
+    route_parser.add_argument("topic")
+    add_common_overrides(route_parser)
+    route_parser.set_defaults(func=_cmd_route)
     return parser
 
 
@@ -425,7 +450,9 @@ def _cmd_publish(args: argparse.Namespace) -> int:
         )
         return 2
     transport = GitHubTransport(token, api_url=args.api_url, retries=args.retries)
-    result = publish(topology, event, transport=transport)
+    result = publish(
+        topology, event, transport=transport, max_workers=args.max_workers
+    )
 
     verification: tuple[RunCheck, ...] | None = None
     if args.wait and result.ok and result.deliveries:
@@ -440,32 +467,43 @@ def _cmd_publish(args: argparse.Namespace) -> int:
     verification_ok = verification is None or all(check.ok for check in verification)
     all_ok = result.ok and verification_ok
 
-    if args.json:
-        output: dict[str, Any] = {
-            "ok": all_ok,
-            "event": {
-                "id": event.id,
-                "topic": event.topic,
-                "source": event.source,
-                "sent_at": event.sent_at,
-                "data": dict(event.data),
-            },
-            "deliveries": [
-                {
-                    "repo": str(delivery.repo),
-                    "ok": delivery.ok,
-                    "status": delivery.status,
-                    "error": delivery.error,
-                }
-                for delivery in result.deliveries
-            ],
-        }
-        if verification is not None:
-            output["verification"] = {
-                "ok": verification_ok,
-                "runs": [check.to_dict() for check in verification],
+    report: dict[str, Any] = {
+        "ok": all_ok,
+        "event": {
+            "id": event.id,
+            "topic": event.topic,
+            "source": event.source,
+            "sent_at": event.sent_at,
+            "data": dict(event.data),
+        },
+        "deliveries": [
+            {
+                "repo": str(delivery.repo),
+                "ok": delivery.ok,
+                "status": delivery.status,
+                "error": delivery.error,
             }
-        print(json.dumps(output, indent=2, sort_keys=True))
+            for delivery in result.deliveries
+        ],
+    }
+    if verification is not None:
+        report["verification"] = {
+            "ok": verification_ok,
+            "runs": [check.to_dict() for check in verification],
+        }
+    if args.report:
+        report_path = Path(args.report)
+        try:
+            if report_path.parent != Path():
+                report_path.parent.mkdir(parents=True, exist_ok=True)
+            report_path.write_text(
+                json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+            )
+        except OSError as exc:
+            raise EventError(f"cannot write report {report_path}: {exc}") from exc
+
+    if args.json:
+        print(json.dumps(report, indent=2, sort_keys=True))
         return 0 if all_ok else 1
 
     if not result.deliveries:
@@ -557,6 +595,63 @@ def _cmd_verify(args: argparse.Namespace) -> int:
                     file=sys.stderr,
                 )
     return 0 if ok else 1
+
+
+def _cmd_init(args: argparse.Namespace) -> int:
+    target = Path(args.manifest)
+    if target.exists() and not args.force:
+        raise EventError(
+            f"manifest already exists: {target} (pass --force to overwrite)"
+        )
+    try:
+        if target.parent != Path():
+            target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(INIT_MANIFEST_TEMPLATE, encoding="utf-8")
+    except OSError as exc:
+        raise EventError(f"cannot write manifest {target}: {exc}") from exc
+    if args.json:
+        print(json.dumps({"ok": True, "path": str(target)}, indent=2, sort_keys=True))
+    else:
+        print(f"wrote starter manifest: {target}")
+    return 0
+
+
+def _cmd_schema(args: argparse.Namespace) -> int:
+    schema = json.dumps(manifest_schema(), indent=2, sort_keys=True) + "\n"
+    if args.output:
+        output_path = Path(args.output)
+        try:
+            if output_path.parent != Path():
+                output_path.parent.mkdir(parents=True, exist_ok=True)
+            output_path.write_text(schema, encoding="utf-8")
+        except OSError as exc:
+            raise EventError(f"cannot write schema {output_path}: {exc}") from exc
+        print(output_path)
+    else:
+        sys.stdout.write(schema)
+    return 0
+
+
+def _cmd_route(args: argparse.Namespace) -> int:
+    topology = _load_topology(args)
+    subscribers = topology.subscribers_for(args.topic)
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "topic": args.topic,
+                    "org": topology.org,
+                    "subscribers": [str(repo) for repo in subscribers],
+                },
+                indent=2,
+                sort_keys=True,
+            )
+        )
+    else:
+        print(f"{args.topic} ->")
+        for repo in subscribers:
+            print(f"  {repo}")
+    return 0
 
 
 def main(argv: Sequence[str] | None = None) -> int:

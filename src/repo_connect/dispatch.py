@@ -7,6 +7,7 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -189,25 +190,40 @@ class PublishError(RuntimeError):
         )
 
 
-def publish(topology: Topology, event: Event, *, transport: Transport) -> PublishResult:
+def publish(
+    topology: Topology,
+    event: Event,
+    *,
+    transport: Transport,
+    max_workers: int = 1,
+) -> PublishResult:
     """Fan ``event`` out to every subscriber of ``event.topic``.
 
     Every subscriber is attempted even if an earlier one fails; inspect
     ``PublishResult.failures`` (or call ``raise_for_failures``). The same
-    envelope and event id are sent to all subscribers.
+    envelope and event id are sent to all subscribers. ``max_workers > 1``
+    dispatches with a bounded thread pool while preserving manifest order in
+    the returned deliveries.
     """
+    if max_workers < 1:
+        raise ValueError("max_workers must be >= 1")
     subscribers = topology.subscribers_for(event.topic)
     client_payload = event.to_client_payload()
-    deliveries: list[DeliveryResult] = []
-    for repo in subscribers:
+
+    def deliver(repo: RepoRef) -> DeliveryResult:
         try:
             transport.dispatch(repo, event.topic, client_payload)
         except DispatchError as exc:
-            deliveries.append(DeliveryResult(repo=repo, status=exc.status, error=exc.message))
+            return DeliveryResult(repo=repo, status=exc.status, error=exc.message)
         except Exception as exc:  # noqa: BLE001 - isolate per-target failures
-            deliveries.append(
-                DeliveryResult(repo=repo, error=f"{type(exc).__name__}: {exc}")
+            return DeliveryResult(
+                repo=repo, error=f"{type(exc).__name__}: {exc}"
             )
-        else:
-            deliveries.append(DeliveryResult(repo=repo))
+        return DeliveryResult(repo=repo)
+
+    if max_workers > 1 and len(subscribers) > 1:
+        with ThreadPoolExecutor(max_workers=min(max_workers, len(subscribers))) as pool:
+            deliveries = list(pool.map(deliver, subscribers))
+    else:
+        deliveries = [deliver(repo) for repo in subscribers]
     return PublishResult(event=event, deliveries=tuple(deliveries))

@@ -450,3 +450,55 @@ def test_publish_wait_and_json(tmp_path, monkeypatch, capsys) -> None:
     ) == 0
     out = capsys.readouterr().out
     assert "verified Org/a: run 5 https://u/5" in out
+
+
+def test_init_schema_and_route(tmp_path, capsys) -> None:
+    manifest = tmp_path / "nested" / "repo-connect.toml"
+    assert cli.main(["init", "--manifest", str(manifest), "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["path"] == str(manifest)
+    assert manifest.exists()
+    assert cli.main(["validate", "--manifest", str(manifest)]) == 0
+    assert cli.main(["init", "--manifest", str(manifest)]) == 2
+    assert "already exists" in capsys.readouterr().err
+    assert cli.main(["init", "--manifest", str(manifest), "--force"]) == 0
+    capsys.readouterr()
+
+    assert cli.main(["schema"]) == 0
+    generated = json.loads(capsys.readouterr().out)
+    checked_in = json.loads(
+        (Path(__file__).resolve().parents[1] / "schema" / "repo-connect.schema.json").read_text()
+    )
+    assert generated == checked_in
+
+    path = _write_manifest(tmp_path)
+    assert cli.main(["route", "release", "--manifest", str(path), "--json"]) == 0
+    route = json.loads(capsys.readouterr().out)
+    assert route == {"org": "Org", "subscribers": ["Org/a", "Org/b"], "topic": "release"}
+    assert cli.main(["route", "release", "--manifest", str(path)]) == 0
+    assert "release ->\n  Org/a\n  Org/b" in capsys.readouterr().out
+
+
+def test_publish_report_file(tmp_path, monkeypatch, capsys) -> None:
+    path = _write_manifest(tmp_path)
+    report_path = tmp_path / "out" / "receipt.json"
+
+    class FakeTransport:
+        def __init__(self, token: str, **kwargs) -> None:
+            pass
+
+        def dispatch(self, repo, event_type, client_payload) -> None:
+            pass
+
+    monkeypatch.setattr(cli, "GitHubTransport", FakeTransport)
+    assert cli.main(
+        [
+            "publish", "release", "--manifest", str(path), "--token", "tok",
+            "--event-id", "evt-report", "--max-workers", "2",
+            "--report", str(report_path),
+        ]
+    ) == 0
+    capsys.readouterr()
+    report = json.loads(report_path.read_text())
+    assert report["ok"] is True
+    assert report["event"]["id"] == "evt-report"
+    assert [d["repo"] for d in report["deliveries"]] == ["Org/a", "Org/b"]
