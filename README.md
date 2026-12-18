@@ -17,6 +17,22 @@ publisher repo ──publish(topic, data)──▶ repo-connect manifest
                    (Actions workflow)   (Actions workflow)   (Actions workflow)
 ```
 
+## Requirements
+
+- **Nix with flakes enabled** (`nix-command` + `flakes`). The flake supplies
+  the Python environment, tests, CLI, Jupyter kernel and notebook stack — no
+  pip installs or system Python packages are required.
+- **direnv** (optional, recommended) with nix-direnv, so entering the repo
+  loads the dev shell: `direnv allow` once.
+- **VS Code** for notebooks: install the extensions in
+  `.vscode/extensions.json` (`ms-python.python`, `ms-toolsai.jupyter`,
+  `mkhl.direnv`, `jnoortheen.nix-ide`). `.vscode/settings.json` already points
+  the interpreter at `.direnv/python` and the notebook root at the workspace.
+- **For real GitHub dispatch** (not the offline smoke notebook): a GitHub token
+  that can dispatch to every subscriber repository (see
+  [Authentication](#authentication)), and a receiver workflow on each
+  subscriber's default branch.
+
 ## Model
 
 - **Org** — every repository defaults to the manifest's `org`; use
@@ -195,13 +211,44 @@ repo-connect [--manifest PATH] publish TOPIC [--payload JSON|@FILE|-]
 ```sh
 nix build                      # package + test run
 nix run .# -- topics --manifest examples/repo-connect.toml
-nix develop                    # Python + pytest, ruff, mypy (PYTHONPATH=src)
+nix develop                    # full dev/notebook shell (PYTHONPATH=src)
 ```
 
 Flake outputs: `packages.default` / `packages.repo-connect`,
 `apps.default`, `overlays.default` (adds `repo-connect` to `pkgs`),
 `devShells.default`, and `checks.default`. The package is a standard
 `buildPythonPackage` with no runtime third-party dependencies.
+
+The dev shell includes `python` (with `PYTHONPATH=src`), `pytest`, `ruff`,
+`mypy`, `pip`, `ipykernel`, `ipywidgets`, `jupyterlab`, `notebook`, `nbformat`,
+`nbconvert`, and `nbclient`.
+
+## VS Code + notebooks
+
+The dev shell registers a **repo-connect** Jupyter kernel and a stable
+interpreter link, so VS Code uses the flake environment without extra setup:
+
+1. Run `direnv allow` (or `nix develop`) in the repo once.
+2. Open the folder in VS Code and accept the recommended extensions.
+3. Select the interpreter `${workspaceFolder}/.direnv/python` if VS Code asks
+   (it is already configured in `.vscode/settings.json`).
+4. Open `examples/repo_connect_smoke.ipynb` and choose the **repo-connect**
+   kernel. Run all cells: it is fully offline, needs no token, and exercises
+   manifest loading, event envelopes, fake-transport fan-out, and workflow
+   rendering. The final live-dispatch cell is opt-in via `REPO_CONNECT_LIVE=1`.
+
+The `shellHook` creates `.direnv/python` pointing at the current flake Python
+and links `~/.local/share/jupyter/kernels/repo-connect` to the generated kernel
+spec. The kernel wrapper clears Nix cross-compilation env leftovers and puts
+the repo's `src/` on `PYTHONPATH`, so edits are picked up without reinstalling.
+
+For the browser UI: `nix develop -c jupyter lab examples/repo_connect_smoke.ipynb`.
+To verify the notebook from the CLI:
+
+```sh
+nix develop -c jupyter nbconvert --to notebook --execute \
+  examples/repo_connect_smoke.ipynb --stdout > /dev/null
+```
 
 ## Development
 
@@ -220,6 +267,8 @@ src/repo_connect/dispatch.py    Transport, GitHub REST client, fan-out
 src/repo_connect/render.py      Receiver workflow rendering
 src/repo_connect/cli.py         argparse CLI
 nix/default.nix                 Nix package
+.envrc / .vscode/               direnv + VS Code notebook setup
+examples/repo_connect_smoke.ipynb  offline notebook walkthrough
 ```
 
 ## Example

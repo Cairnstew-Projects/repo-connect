@@ -11,6 +11,7 @@ python3.pkgs.buildPythonPackage {
         base = builtins.baseNameOf path;
       in
       !(builtins.elem base [
+        ".direnv"
         ".git"
         ".mypy_cache"
         ".pytest_cache"
