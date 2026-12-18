@@ -233,9 +233,11 @@ interpreter link, so VS Code uses the flake environment without extra setup:
 3. Select the interpreter `${workspaceFolder}/.direnv/python` if VS Code asks
    (it is already configured in `.vscode/settings.json`).
 4. Open `examples/repo_connect_smoke.ipynb` and choose the **repo-connect**
-   kernel. Run all cells: it is fully offline, needs no token, and exercises
-   manifest loading, event envelopes, fake-transport fan-out, and workflow
-   rendering. The final live-dispatch cell is opt-in via `REPO_CONNECT_LIVE=1`.
+   kernel. Run all cells: it tests the `repo-connect-test-publisher` →
+   `repo-connect-test-subscriber` pair offline (manifest routing, event
+   envelope, workflow trigger, fake-transport fan-out) with no token. The final
+   live cells are opt-in via `REPO_CONNECT_LIVE=1`; they dispatch to the test
+   subscriber and wait for the matching workflow run.
 
 The `shellHook` creates `.direnv/python` pointing at the current flake Python
 and links `~/.local/share/jupyter/kernels/repo-connect` to the generated kernel
@@ -284,5 +286,8 @@ The org also has a dedicated live test pair:
 - [`examples/test-repos.toml`](examples/test-repos.toml) — topology mapping
   `repo-connect.test` to the test subscriber
 
-The smoke notebook loads both topologies; its opt-in live cell dispatches to
-the test subscriber only.
+The smoke notebook focuses on the two test repositories: it routes
+`repo-connect.test` from the publisher to the subscriber, checks the envelope
+and rendered receiver, does an offline fake-transport fan-out, and its opt-in
+live cells dispatch a real event and wait for the subscriber workflow run to
+succeed.
