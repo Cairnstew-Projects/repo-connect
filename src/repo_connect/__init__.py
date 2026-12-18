@@ -2,6 +2,14 @@
 
 from __future__ import annotations
 
+from .auth import (
+    AuthError,
+    GitHubAppTokenProvider,
+    StaticTokenProvider,
+    TokenProvider,
+    load_private_key,
+    make_app_jwt,
+)
 from .dispatch import (
     DeliveryResult,
     DispatchError,
@@ -22,16 +30,23 @@ from .event import (
 )
 from .manifest import ManifestError, RepoRef, Topic, Topology
 from .render import render_receiver_workflow, workflow_filename
+from .verify import RunCheck, VerificationError, verify_event, wait_for_run
 
 __version__ = "0.1.0"
 
 __all__ = [
+    "AuthError",
     "DeliveryResult",
     "DispatchError",
     "Event",
     "EventError",
+    "GitHubAppTokenProvider",
     "GitHubReadError",
     "GitHubTransport",
+    "StaticTokenProvider",
+    "TokenProvider",
+    "load_private_key",
+    "make_app_jwt",
     "Check",
     "DoctorReport",
     "MAX_CLIENT_PAYLOAD_BYTES",
@@ -41,13 +56,17 @@ __all__ = [
     "PublishError",
     "PublishResult",
     "RepoRef",
+    "RunCheck",
     "Topic",
     "Topology",
     "Transport",
+    "VerificationError",
     "publish",
     "render_receiver_workflow",
     "run_doctor",
     "validate_topic",
+    "verify_event",
+    "wait_for_run",
     "workflow_filename",
     "__version__",
 ]

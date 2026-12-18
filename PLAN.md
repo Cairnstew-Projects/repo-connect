@@ -26,7 +26,7 @@ Status legend: **DONE** = implemented in this tranche; **NEXT** = next tranche;
 | 4 | `render --all` and `--output-dir` | DONE | Render every manifest topic; write `on-<slug>.yml` files or print separated YAML. |
 | 5 | `doctor` command (offline + `--live`) | DONE | Offline checks manifest/routing/render; `--live` checks repo access, default branch, and receiver workflow trigger presence using a token; `--json` supported. |
 | 6 | Reusable publisher Action/reusable workflow | DONE | Root `action.yml` composite action + `.github/workflows/publish.yml` (`workflow_call`): installs repo-connect, mints optional App token, validates/publishes, exposes `event_id` output. Tested live from the test publisher repo. |
-| 7 | GitHub App token provider | NEXT | Define `TokenProvider` protocol; implement static/env and App installation provider (optional RSA/openssl backend or action-minted token env), with tests. |
+| 7 | GitHub App token provider | DONE | `auth.py`: `TokenProvider`, `StaticTokenProvider`, `GitHubAppTokenProvider`, `make_app_jwt`; RS256 via openssl temp key, org/user installation discovery, cached token; CLI `--app-id/--app-private-key/--installation-id` + env. |
 | 8 | Remote/central manifest | DONE | `Topology.from_github()` + CLI `--manifest-repo/--manifest-ref/--manifest-path` (contents API, token-aware). Tested live against test publisher manifest. |
 | 9 | Scaffolding/editor schema | NEXT | `repo-connect init` minimal manifest; `repo-connect schema`/static schema for `repo-connect.toml`; render default workflow template. |
 
@@ -34,7 +34,7 @@ Status legend: **DONE** = implemented in this tranche; **NEXT** = next tranche;
 
 | # | Item | Status | Notes |
 | --- | --- | --- | --- |
-| 10 | `publish --wait`/`verify` command | NEXT | Correlate subscriber Actions runs by event id (`run-name`) and report conclusions; separate from transport. |
+| 10 | `publish --wait`/`verify` command | DONE | `verify.py` (`wait_for_run`, `verify_event`, `RunCheck`), CLI `verify TOPIC --event-id ID`, `publish --wait [--wait-timeout]`; matches subscriber run display title by event id, polls completion. Tested live. |
 | 11 | `plan` / `route` / workflow drift check | NEXT | `route TOPIC` shows resolved targets/envelope; `plan` shows what would change; `check-workflows` compares committed receiver workflows against rendered triggers. |
 | 12 | Retries/backoff, rate limits, bounded concurrency | NEXT | Retry 429/5xx with `Retry-After` support; parallel fan-out limit; warn about duplicate dispatch risk (GitHub has no idempotency key). |
 | 13 | Receiver composite action/helper | NEXT | Validate envelope and expose `topic`, `event_id`, `source`, `data` outputs so receiver workflows stay small. |

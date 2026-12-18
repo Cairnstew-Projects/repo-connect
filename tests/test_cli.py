@@ -325,3 +325,128 @@ def test_remote_manifest_flags(tmp_path, monkeypatch, capsys) -> None:
     assert captured["ref"] == "dev"
     assert captured["path"] == "cfg/repo-connect.toml"
     assert json.loads(capsys.readouterr().out)["ok"] is True
+
+
+def test_publish_uses_app_token_when_no_static_token(tmp_path, monkeypatch, capsys) -> None:
+    path = _write_manifest(tmp_path)
+    seen = {}
+
+    class FakeAppProvider:
+        def __init__(self, app_id, private_key, *, installation_id=None, owner=None, api_url=""):
+            seen["init"] = (app_id, private_key, installation_id, owner)
+
+        def token(self):
+            return "ghs_app_token"
+
+    class FakeTransport:
+        def __init__(self, token: str, *, api_url: str = "") -> None:
+            seen["token"] = token
+
+        def dispatch(self, repo, event_type, client_payload) -> None:
+            pass
+
+    monkeypatch.setattr(cli, "GitHubAppTokenProvider", FakeAppProvider)
+    monkeypatch.setattr(cli, "GitHubTransport", FakeTransport)
+    monkeypatch.delenv("REPO_CONNECT_TOKEN", raising=False)
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    assert cli.main(
+        [
+            "publish",
+            "release",
+            "--manifest",
+            str(path),
+            "--app-id",
+            "123",
+            "--app-private-key",
+            "-----BEGIN KEY-----",
+            "--installation-id",
+            "999",
+            "--json",
+        ]
+    ) == 0
+    assert json.loads(capsys.readouterr().out)["ok"] is True
+    assert seen["init"] == ("123", "-----BEGIN KEY-----", "999", "Org")
+    assert seen["token"] == "ghs_app_token"
+
+
+def test_verify_cli_json_and_human(tmp_path, monkeypatch, capsys) -> None:
+    from repo_connect import RepoRef, RunCheck
+
+    path = _write_manifest(tmp_path)
+    records = [
+        RunCheck(RepoRef("Org", "a"), run_id=1, status="completed", conclusion="success", url="https://u/1"),
+        RunCheck(RepoRef("Org", "b"), run_id=2, status="completed", conclusion="failure", url="https://u/2"),
+    ]
+
+    def fake_verify(topology, topic, event_id, **kwargs):
+        assert (topic, event_id) == ("release", "evt-1")
+        return tuple(records)
+
+    monkeypatch.setattr(cli, "verify_event", fake_verify)
+    assert cli.main(
+        [
+            "verify",
+            "release",
+            "--event-id",
+            "evt-1",
+            "--manifest",
+            str(path),
+            "--token",
+            "tok",
+            "--json",
+        ]
+    ) == 1
+    data = json.loads(capsys.readouterr().out)
+    assert data["ok"] is False
+    assert data["event_id"] == "evt-1"
+    assert [r["ok"] for r in data["runs"]] == [True, False]
+
+    assert cli.main(
+        ["verify", "release", "--event-id", "evt-1", "--manifest", str(path), "--token", "tok"]
+    ) == 1
+    captured = capsys.readouterr()
+    assert "ok   Org/a: run 1 https://u/1" in captured.out
+    assert "fail Org/b: failure" in captured.err
+
+
+def test_publish_wait_and_json(tmp_path, monkeypatch, capsys) -> None:
+    from repo_connect import RepoRef, RunCheck
+
+    path = _write_manifest(tmp_path)
+    seen = {}
+
+    class FakeTransport:
+        def __init__(self, token: str, *, api_url: str = "") -> None:
+            pass
+
+        def dispatch(self, repo, event_type, client_payload) -> None:
+            pass
+
+    def fake_verify(topology, topic, event_id, **kwargs):
+        seen["event_id"] = event_id
+        return (
+            RunCheck(RepoRef("Org", "a"), run_id=5, status="completed", conclusion="success", url="https://u/5"),
+            RunCheck(RepoRef("Org", "b"), run_id=6, status="completed", conclusion="success", url="https://u/6"),
+        )
+
+    monkeypatch.setattr(cli, "GitHubTransport", FakeTransport)
+    monkeypatch.setattr(cli, "verify_event", fake_verify)
+    assert cli.main(
+        [
+            "publish", "release", "--manifest", str(path), "--token", "tok",
+            "--event-id", "evt-wait", "--wait", "--json",
+        ]
+    ) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert seen["event_id"] == "evt-wait"
+    assert data["ok"] is True
+    assert [r["repo"] for r in data["verification"]["runs"]] == ["Org/a", "Org/b"]
+
+    assert cli.main(
+        [
+            "publish", "release", "--manifest", str(path), "--token", "tok",
+            "--event-id", "evt-wait2", "--wait",
+        ]
+    ) == 0
+    out = capsys.readouterr().out
+    assert "verified Org/a: run 5 https://u/5" in out

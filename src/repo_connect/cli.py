@@ -11,12 +11,15 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
+from .auth import DEFAULT_API_URL as DEFAULT_AUTH_API_URL
+from .auth import AuthError, GitHubAppTokenProvider
 from .dispatch import GitHubTransport, publish
 from .doctor import DEFAULT_API_URL as DEFAULT_DOCTOR_API_URL
 from .doctor import run_doctor
 from .event import Event, EventError
 from .manifest import ManifestError, Topology
 from .render import render_receiver_workflow, workflow_filename
+from .verify import RunCheck, VerificationError, verify_event
 
 DEFAULT_MANIFEST = "repo-connect.toml"
 
@@ -82,6 +85,23 @@ def _build_parser() -> argparse.ArgumentParser:
             help="emit machine-readable JSON to stdout where supported",
         )
 
+    def add_auth_options(sub: argparse.ArgumentParser) -> None:
+        sub.add_argument(
+            "--app-id",
+            help="GitHub App id for token minting (default: $REPO_CONNECT_APP_ID)",
+        )
+        sub.add_argument(
+            "--app-private-key",
+            help="GitHub App private key PEM path or text (default: $REPO_CONNECT_APP_PRIVATE_KEY)",
+        )
+        sub.add_argument(
+            "--installation-id",
+            help=(
+                "GitHub App installation id (default: $REPO_CONNECT_INSTALLATION_ID; "
+                "otherwise resolved from manifest org)"
+            ),
+        )
+
     validate_parser = subparsers.add_parser("validate", help="validate a topology manifest")
     add_common_overrides(validate_parser)
     validate_parser.set_defaults(func=_cmd_validate)
@@ -135,6 +155,18 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="print the targets and client_payload without calling GitHub",
     )
+    publish_parser.add_argument(
+        "--wait",
+        action="store_true",
+        help="after dispatch, wait for subscriber workflow runs matching the event id",
+    )
+    publish_parser.add_argument(
+        "--wait-timeout",
+        type=float,
+        default=180.0,
+        help="seconds to wait per subscriber when --wait is set (default: 180)",
+    )
+    add_auth_options(publish_parser)
     add_common_overrides(publish_parser)
     publish_parser.set_defaults(func=_cmd_publish)
 
@@ -155,8 +187,32 @@ def _build_parser() -> argparse.ArgumentParser:
         default=os.environ.get("GITHUB_API_URL", DEFAULT_DOCTOR_API_URL),
         help="GitHub REST API base URL (default: $GITHUB_API_URL or https://api.github.com)",
     )
+    add_auth_options(doctor_parser)
     add_common_overrides(doctor_parser)
     doctor_parser.set_defaults(func=_cmd_doctor)
+
+    verify_parser = subparsers.add_parser(
+        "verify", help="wait for subscriber workflow runs matching an event id"
+    )
+    verify_parser.add_argument("topic")
+    verify_parser.add_argument("--event-id", required=True, help="event id to look for")
+    verify_parser.add_argument(
+        "--token", help="GitHub token (default: $REPO_CONNECT_TOKEN or $GITHUB_TOKEN)"
+    )
+    verify_parser.add_argument(
+        "--api-url",
+        default=os.environ.get("GITHUB_API_URL", "https://api.github.com"),
+        help="GitHub REST API base URL (default: $GITHUB_API_URL or https://api.github.com)",
+    )
+    verify_parser.add_argument(
+        "--timeout", type=float, default=180.0, help="seconds to wait per subscriber"
+    )
+    verify_parser.add_argument(
+        "--interval", type=float, default=3.0, help="seconds between polls"
+    )
+    add_auth_options(verify_parser)
+    add_common_overrides(verify_parser)
+    verify_parser.set_defaults(func=_cmd_verify)
     return parser
 
 
@@ -167,7 +223,7 @@ def _load_topology(args: argparse.Namespace) -> Topology:
             manifest_repo,
             path=getattr(args, "manifest_path", "repo-connect.toml"),
             ref=getattr(args, "manifest_ref", "main"),
-            token=_resolve_token(args),
+            token=_static_token(args),
             api_url=getattr(
                 args, "api_url", os.environ.get("GITHUB_API_URL", "https://api.github.com")
             ),
@@ -189,12 +245,37 @@ def _subscription_count(topology: Topology) -> int:
     return sum(len(topic.subscribers) for topic in topology.topics.values())
 
 
-def _resolve_token(args: argparse.Namespace) -> str | None:
+def _static_token(args: argparse.Namespace) -> str | None:
     return (
         getattr(args, "token", None)
         or os.environ.get("REPO_CONNECT_TOKEN")
         or os.environ.get("GITHUB_TOKEN")
     )
+
+
+def _resolve_token(args: argparse.Namespace, topology: Topology) -> str | None:
+    token = _static_token(args)
+    if token:
+        return token
+    app_id = getattr(args, "app_id", None) or os.environ.get("REPO_CONNECT_APP_ID")
+    private_key = getattr(args, "app_private_key", None) or os.environ.get(
+        "REPO_CONNECT_APP_PRIVATE_KEY"
+    )
+    if not (app_id and private_key):
+        return None
+    installation_id = getattr(args, "installation_id", None) or os.environ.get(
+        "REPO_CONNECT_INSTALLATION_ID"
+    )
+    provider = GitHubAppTokenProvider(
+        app_id,
+        private_key,
+        installation_id=installation_id,
+        owner=topology.org,
+        api_url=getattr(
+            args, "api_url", os.environ.get("GITHUB_API_URL", DEFAULT_AUTH_API_URL)
+        ),
+    )
+    return provider.token()
 
 
 def _cmd_validate(args: argparse.Namespace) -> int:
@@ -329,42 +410,57 @@ def _cmd_publish(args: argparse.Namespace) -> int:
         )
         return 0
 
-    token = _resolve_token(args)
+    token = _resolve_token(args, topology)
     if not token:
         print(
-            "error: no GitHub token; set REPO_CONNECT_TOKEN, GITHUB_TOKEN, or pass --token",
+            "error: no GitHub token; set REPO_CONNECT_TOKEN, GITHUB_TOKEN, pass --token, "
+            "or configure REPO_CONNECT_APP_ID/REPO_CONNECT_APP_PRIVATE_KEY",
             file=sys.stderr,
         )
         return 2
     transport = GitHubTransport(token, api_url=args.api_url)
     result = publish(topology, event, transport=transport)
-    if args.json:
-        print(
-            json.dumps(
-                {
-                    "ok": result.ok,
-                    "event": {
-                        "id": event.id,
-                        "topic": event.topic,
-                        "source": event.source,
-                        "sent_at": event.sent_at,
-                        "data": dict(event.data),
-                    },
-                    "deliveries": [
-                        {
-                            "repo": str(delivery.repo),
-                            "ok": delivery.ok,
-                            "status": delivery.status,
-                            "error": delivery.error,
-                        }
-                        for delivery in result.deliveries
-                    ],
-                },
-                indent=2,
-                sort_keys=True,
-            )
+
+    verification: tuple[RunCheck, ...] | None = None
+    if args.wait and result.ok and result.deliveries:
+        verification = verify_event(
+            topology,
+            event.topic,
+            event.id,
+            token=token,
+            api_url=args.api_url,
+            timeout=args.wait_timeout,
         )
-        return 0 if result.ok else 1
+    verification_ok = verification is None or all(check.ok for check in verification)
+    all_ok = result.ok and verification_ok
+
+    if args.json:
+        output: dict[str, Any] = {
+            "ok": all_ok,
+            "event": {
+                "id": event.id,
+                "topic": event.topic,
+                "source": event.source,
+                "sent_at": event.sent_at,
+                "data": dict(event.data),
+            },
+            "deliveries": [
+                {
+                    "repo": str(delivery.repo),
+                    "ok": delivery.ok,
+                    "status": delivery.status,
+                    "error": delivery.error,
+                }
+                for delivery in result.deliveries
+            ],
+        }
+        if verification is not None:
+            output["verification"] = {
+                "ok": verification_ok,
+                "runs": [check.to_dict() for check in verification],
+            }
+        print(json.dumps(output, indent=2, sort_keys=True))
+        return 0 if all_ok else 1
 
     if not result.deliveries:
         print(f"event id: {event.id}")
@@ -376,16 +472,28 @@ def _cmd_publish(args: argparse.Namespace) -> int:
             print(f"ok   {delivery.repo}")
         else:
             print(f"fail {delivery.repo}: {delivery.error}", file=sys.stderr)
-    return 0 if result.ok else 1
+    if verification is not None:
+        for check in verification:
+            if check.ok:
+                suffix = f" {check.url}" if check.url else ""
+                print(f"verified {check.repo}: run {check.run_id}{suffix}")
+            else:
+                print(
+                    f"failed verification {check.repo}: "
+                    f"{check.error or check.conclusion}",
+                    file=sys.stderr,
+                )
+    return 0 if all_ok else 1
 
 
 def _cmd_doctor(args: argparse.Namespace) -> int:
     topology = _load_topology(args)
-    token = _resolve_token(args) if args.live else None
+    token = _resolve_token(args, topology) if args.live else None
     if args.live and not token:
         print(
             "error: doctor --live requires a GitHub token; "
-            "set REPO_CONNECT_TOKEN, GITHUB_TOKEN, or pass --token",
+            "set REPO_CONNECT_TOKEN, GITHUB_TOKEN, pass --token, "
+            "or configure REPO_CONNECT_APP_ID/REPO_CONNECT_APP_PRIVATE_KEY",
             file=sys.stderr,
         )
         return 2
@@ -399,12 +507,58 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     return 0 if report.ok else 1
 
 
+def _cmd_verify(args: argparse.Namespace) -> int:
+    topology = _load_topology(args)
+    token = _resolve_token(args, topology)
+    if not token:
+        print(
+            "error: verify requires a GitHub token; set REPO_CONNECT_TOKEN, "
+            "GITHUB_TOKEN, pass --token, or configure GitHub App credentials",
+            file=sys.stderr,
+        )
+        return 2
+    results = verify_event(
+        topology,
+        args.topic,
+        args.event_id,
+        token=token,
+        api_url=args.api_url,
+        timeout=args.timeout,
+        poll_interval=args.interval,
+    )
+    ok = all(result.ok for result in results)
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "ok": ok,
+                    "topic": args.topic,
+                    "event_id": args.event_id,
+                    "runs": [result.to_dict() for result in results],
+                },
+                indent=2,
+                sort_keys=True,
+            )
+        )
+    else:
+        for result in results:
+            if result.ok:
+                suffix = f" {result.url}" if result.url else ""
+                print(f"ok   {result.repo}: run {result.run_id}{suffix}")
+            else:
+                print(
+                    f"fail {result.repo}: {result.error or result.conclusion}",
+                    file=sys.stderr,
+                )
+    return 0 if ok else 1
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
     try:
         return int(args.func(args))
-    except (ManifestError, EventError) as exc:
+    except (ManifestError, EventError, AuthError, VerificationError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 
