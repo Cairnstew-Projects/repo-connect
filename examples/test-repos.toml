@@ -1,0 +1,7 @@
+# Topology for the org's live repo-connect test pair:
+# Cairnstew-Projects/repo-connect-test-publisher -> repo-connect-test-subscriber
+org = "Cairnstew-Projects"
+
+[[topics]]
+name = "repo-connect.test"
+subscribers = ["repo-connect-test-subscriber"]

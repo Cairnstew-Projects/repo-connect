@@ -275,3 +275,14 @@ examples/repo_connect_smoke.ipynb  offline notebook walkthrough
 
 See [`examples/repo-connect.toml`](examples/repo-connect.toml) for an
 org-wide sample covering the `Cairnstew-Projects` repositories.
+
+The org also has a dedicated live test pair:
+
+- `Cairnstew-Projects/repo-connect-test-publisher` — manifest side
+- `Cairnstew-Projects/repo-connect-test-subscriber` — workflow listening on
+  `repo-connect.test`
+- [`examples/test-repos.toml`](examples/test-repos.toml) — topology mapping
+  `repo-connect.test` to the test subscriber
+
+The smoke notebook loads both topologies; its opt-in live cell dispatches to
+the test subscriber only.
