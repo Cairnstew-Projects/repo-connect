@@ -256,6 +256,18 @@ The automatic `GITHUB_TOKEN` in Actions is scoped to the workflow's own
 repository and cannot dispatch to other repositories; do not rely on it for
 cross-repo connections.
 
+`org` is only the **default owner** for short subscriber names. A manifest can
+list explicit `owner/repo` subscribers in other organizations or personal
+accounts, and publishers are not restricted by `repo-connect`—any repo with a
+credential can publish. Actual reach is bounded by the credential's repository
+access (and, for fine-grained PATs/apps, org approval where applicable).
+
+The notebook's live verification cell also reads Actions runs on the subscriber
+(`GET /repos/{owner}/{repo}/actions/runs`), so a fine-grained PAT or GitHub App
+token used for the notebook needs `Actions: read` in addition to dispatch
+access. A classic PAT with `repo` scope already covers both. The publisher
+workflow only dispatches, so it needs dispatch/`Contents: read and write` only.
+
 Store the token as a repository, environment, or organization secret named
 `REPO_CONNECT_TOKEN` in the publisher repository:
 
