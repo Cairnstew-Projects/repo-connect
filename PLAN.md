@@ -25,9 +25,9 @@ Status legend: **DONE** = implemented in this tranche; **NEXT** = next tranche;
 | 3 | Default receiver `run-name` includes event id | DONE | Rendered workflows set `run-name: "<topic> ${{ github.event.client_payload.id }}"` so runs are traceable to an event. |
 | 4 | `render --all` and `--output-dir` | DONE | Render every manifest topic; write `on-<slug>.yml` files or print separated YAML. |
 | 5 | `doctor` command (offline + `--live`) | DONE | Offline checks manifest/routing/render; `--live` checks repo access, default branch, and receiver workflow trigger presence using a token; `--json` supported. |
-| 6 | Reusable publisher Action/reusable workflow | NEXT | Composite action (`.github/actions/publish`) + `workflow_call` wrapper to mint App token, install/validate/publish; publisher repos only supply topic/payload/manifest. |
+| 6 | Reusable publisher Action/reusable workflow | DONE | Root `action.yml` composite action + `.github/workflows/publish.yml` (`workflow_call`): installs repo-connect, mints optional App token, validates/publishes, exposes `event_id` output. Tested live from the test publisher repo. |
 | 7 | GitHub App token provider | NEXT | Define `TokenProvider` protocol; implement static/env and App installation provider (optional RSA/openssl backend or action-minted token env), with tests. |
-| 8 | Remote/central manifest | NEXT | Load `owner/repo:path@ref` via GitHub contents API (token-aware), so many publishers share one topology. |
+| 8 | Remote/central manifest | DONE | `Topology.from_github()` + CLI `--manifest-repo/--manifest-ref/--manifest-path` (contents API, token-aware). Tested live against test publisher manifest. |
 | 9 | Scaffolding/editor schema | NEXT | `repo-connect init` minimal manifest; `repo-connect schema`/static schema for `repo-connect.toml`; render default workflow template. |
 
 ## P1 — verifiability and scale

@@ -96,3 +96,60 @@ def test_invalid_toml_and_missing_file(tmp_path) -> None:
         Topology.from_toml("org = [")
     with pytest.raises(ManifestError, match="cannot read manifest"):
         Topology.load(tmp_path / "missing.toml")
+
+
+def test_from_github_fetches_and_parses(monkeypatch) -> None:
+    from repo_connect import manifest as manifest_module
+
+    captured = {}
+
+    class FakeResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self):
+            return MANIFEST.encode()
+
+    def fake_urlopen(request, timeout):
+        captured["request"] = request
+        captured["timeout"] = timeout
+        return FakeResponse()
+
+    monkeypatch.setattr(manifest_module.urllib.request, "urlopen", fake_urlopen)
+    topology = Topology.from_github(
+        "Org/config",
+        path="manifests/repo-connect.toml",
+        ref="dev",
+        token="tok",
+        api_url="https://example.test/api",
+        timeout=7,
+    )
+    assert topology.org == "Cairnstew-Projects"
+    request = captured["request"]
+    assert request.full_url == (
+        "https://example.test/api/repos/Org/config/contents/"
+        "manifests/repo-connect.toml?ref=dev"
+    )
+    assert request.get_header("Authorization") == "Bearer tok"
+    assert captured["timeout"] == 7
+
+
+def test_from_github_maps_http_error(monkeypatch) -> None:
+    import io
+    import urllib.error
+
+    from repo_connect import manifest as manifest_module
+
+    body = io.BytesIO(b'{"message":"Not Found"}')
+
+    def fake_urlopen(request, timeout):
+        raise urllib.error.HTTPError(request.full_url, 404, "Not Found", {}, body)
+
+    monkeypatch.setattr(manifest_module.urllib.request, "urlopen", fake_urlopen)
+    with pytest.raises(ManifestError, match="GitHub API returned 404: Not Found"):
+        Topology.from_github("Org/config")
+    with pytest.raises(ManifestError, match="owner/repo"):
+        Topology.from_github("not-a-repo")

@@ -283,3 +283,45 @@ def test_doctor_live_uses_report(tmp_path, monkeypatch, capsys) -> None:
     monkeypatch.setattr(cli, "run_doctor", fake_doctor)
     assert cli.main(["doctor", "--manifest", str(path), "--live", "--token", "tok"]) == 0
     assert "ok   repo Org/a: accessible" in capsys.readouterr().out
+
+
+def test_remote_manifest_flags(tmp_path, monkeypatch, capsys) -> None:
+    from repo_connect import Topology
+
+    captured = {}
+
+    def fake_from_github(
+        cls,
+        repo,
+        path="repo-connect.toml",
+        ref="main",
+        *,
+        token=None,
+        api_url="",
+        timeout=30.0,
+    ):
+        captured.update(
+            repo=repo, path=path, ref=ref, token=token, api_url=api_url
+        )
+        return Topology.from_toml('org = "Org"\n[[topics]]\nname = "x"\nsubscribers = ["a"]\n')
+
+    monkeypatch.setattr(Topology, "from_github", classmethod(fake_from_github))
+    assert (
+        cli.main(
+            [
+                "validate",
+                "--manifest-repo",
+                "Org/config",
+                "--manifest-ref",
+                "dev",
+                "--manifest-path",
+                "cfg/repo-connect.toml",
+                "--json",
+            ]
+        )
+        == 0
+    )
+    assert captured["repo"] == "Org/config"
+    assert captured["ref"] == "dev"
+    assert captured["path"] == "cfg/repo-connect.toml"
+    assert json.loads(capsys.readouterr().out)["ok"] is True

@@ -33,6 +33,21 @@ def _build_parser() -> argparse.ArgumentParser:
         help=f"path to topology TOML (default: $REPO_CONNECT_MANIFEST or {DEFAULT_MANIFEST})",
     )
     parser.add_argument(
+        "--manifest-repo",
+        default=os.environ.get("REPO_CONNECT_MANIFEST_REPO"),
+        help="load manifest from GitHub repo owner/name instead of local path",
+    )
+    parser.add_argument(
+        "--manifest-ref",
+        default=os.environ.get("REPO_CONNECT_MANIFEST_REF", "main"),
+        help="git ref for --manifest-repo (default: main)",
+    )
+    parser.add_argument(
+        "--manifest-path",
+        default=os.environ.get("REPO_CONNECT_MANIFEST_PATH", "repo-connect.toml"),
+        help="file path inside --manifest-repo (default: repo-connect.toml)",
+    )
+    parser.add_argument(
         "--json",
         action="store_true",
         help="emit machine-readable JSON to stdout where supported",
@@ -44,6 +59,21 @@ def _build_parser() -> argparse.ArgumentParser:
             "--manifest",
             default=argparse.SUPPRESS,
             help="path to topology TOML (overrides the global --manifest)",
+        )
+        sub.add_argument(
+            "--manifest-repo",
+            default=argparse.SUPPRESS,
+            help="load manifest from GitHub repo owner/name",
+        )
+        sub.add_argument(
+            "--manifest-ref",
+            default=argparse.SUPPRESS,
+            help="git ref for --manifest-repo",
+        )
+        sub.add_argument(
+            "--manifest-path",
+            default=argparse.SUPPRESS,
+            help="file path inside --manifest-repo",
         )
         sub.add_argument(
             "--json",
@@ -131,6 +161,17 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def _load_topology(args: argparse.Namespace) -> Topology:
+    manifest_repo = getattr(args, "manifest_repo", None)
+    if manifest_repo:
+        return Topology.from_github(
+            manifest_repo,
+            path=getattr(args, "manifest_path", "repo-connect.toml"),
+            ref=getattr(args, "manifest_ref", "main"),
+            token=_resolve_token(args),
+            api_url=getattr(
+                args, "api_url", os.environ.get("GITHUB_API_URL", "https://api.github.com")
+            ),
+        )
     return Topology.load(args.manifest)
 
 

@@ -2,14 +2,20 @@
 
 from __future__ import annotations
 
+import json
 import re
 import tomllib
+import urllib.error
+import urllib.parse
+import urllib.request
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from .event import EventError, validate_topic
+
+DEFAULT_API_URL = "https://api.github.com"
 
 _OWNER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _REPO_RE = re.compile(r"^[A-Za-z0-9._-]+$")
@@ -166,4 +172,78 @@ class Topology:
             text = manifest_path.read_text(encoding="utf-8")
         except OSError as exc:
             raise ManifestError(f"cannot read manifest {manifest_path}: {exc}") from exc
+        return cls.from_toml(text)
+
+    @classmethod
+    def from_github(
+        cls,
+        repo: str,
+        path: str = "repo-connect.toml",
+        ref: str = "main",
+        *,
+        token: str | None = None,
+        api_url: str = DEFAULT_API_URL,
+        timeout: float = 30.0,
+    ) -> Topology:
+        """Fetch and parse a manifest file from a GitHub repository."""
+        if not isinstance(repo, str) or repo.count("/") != 1:
+            raise ManifestError(
+                f"manifest repository {repo!r} must be in owner/repo form"
+            )
+        owner, name = repo.split("/", 1)
+        _validate_owner(owner)
+        _validate_repo_name(name)
+        if not isinstance(path, str) or not path:
+            raise ManifestError("manifest path must be a non-empty string")
+        if not isinstance(ref, str) or not ref:
+            raise ManifestError("manifest ref must be a non-empty string")
+        encoded_owner = urllib.parse.quote(owner, safe="")
+        encoded_name = urllib.parse.quote(name, safe="")
+        encoded_path = urllib.parse.quote(path.lstrip("/"), safe="/")
+        encoded_ref = urllib.parse.quote(ref, safe="")
+        url = (
+            f"{api_url.rstrip('/')}/repos/{encoded_owner}/{encoded_name}"
+            f"/contents/{encoded_path}?ref={encoded_ref}"
+        )
+        headers = {
+            "Accept": "application/vnd.github.raw+json",
+            "User-Agent": "repo-connect",
+            "X-GitHub-Api-Version": "2022-11-28",
+        }
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        request = urllib.request.Request(url, headers=headers)
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                raw = response.read()
+        except urllib.error.HTTPError as exc:
+            try:
+                body = exc.read().decode("utf-8", errors="replace").strip()
+            except Exception:  # pragma: no cover - defensive around error body reads
+                body = ""
+            detail = body
+            try:
+                parsed = json.loads(body)
+            except (TypeError, ValueError):
+                parsed = None
+            if isinstance(parsed, dict) and isinstance(parsed.get("message"), str):
+                detail = parsed["message"]
+            raise ManifestError(
+                f"cannot fetch manifest {owner}/{name}:{path}@{ref}: "
+                f"GitHub API returned {exc.code}: {detail or exc.reason}"
+            ) from exc
+        except urllib.error.URLError as exc:
+            raise ManifestError(
+                f"cannot fetch manifest {owner}/{name}:{path}@{ref}: request failed: {exc.reason}"
+            ) from exc
+        except OSError as exc:
+            raise ManifestError(
+                f"cannot fetch manifest {owner}/{name}:{path}@{ref}: request failed: {exc}"
+            ) from exc
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise ManifestError(
+                f"manifest {owner}/{name}:{path}@{ref} is not valid UTF-8: {exc}"
+            ) from exc
         return cls.from_toml(text)
