@@ -28,17 +28,17 @@ Status legend: **DONE** = implemented in this tranche; **NEXT** = next tranche;
 | 6 | Reusable publisher Action/reusable workflow | DONE | Root `action.yml` composite action + `.github/workflows/publish.yml` (`workflow_call`): installs repo-connect, mints optional App token, validates/publishes, exposes `event_id` output. Tested live from the test publisher repo. |
 | 7 | GitHub App token provider | DONE | `auth.py`: `TokenProvider`, `StaticTokenProvider`, `GitHubAppTokenProvider`, `make_app_jwt`; RS256 via openssl temp key, org/user installation discovery, cached token; CLI `--app-id/--app-private-key/--installation-id` + env. |
 | 8 | Remote/central manifest | DONE | `Topology.from_github()` + CLI `--manifest-repo/--manifest-ref/--manifest-path` (contents API, token-aware). Tested live against test publisher manifest. |
-| 9 | Scaffolding/editor schema | NEXT | `repo-connect init` minimal manifest; `repo-connect schema`/static schema for `repo-connect.toml`; render default workflow template. |
+| 9 | Scaffolding/editor schema | DONE | `repo-connect init [--force]` writes a starter manifest; `repo-connect schema [--output PATH]` prints/writes manifest JSON Schema (checked in at `schema/repo-connect.schema.json`). |
 
 ## P1 — verifiability and scale
 
 | # | Item | Status | Notes |
 | --- | --- | --- | --- |
 | 10 | `publish --wait`/`verify` command | DONE | `verify.py` (`wait_for_run`, `verify_event`, `RunCheck`), CLI `verify TOPIC --event-id ID`, `publish --wait [--wait-timeout]`; matches subscriber run display title by event id, polls completion. Tested live. |
-| 11 | `plan` / `route` / workflow drift check | NEXT | `route TOPIC` shows resolved targets/envelope; `plan` shows what would change; `check-workflows` compares committed receiver workflows against rendered triggers. |
-| 12 | Retries/backoff, rate limits, bounded concurrency | PARTIAL | `GitHubTransport` retries (429/500/502/503/504/network), exponential backoff + `Retry-After`, CLI `--retries`; bounded concurrency still NEXT. |
-| 13 | Receiver composite action/helper | NEXT | Validate envelope and expose `topic`, `event_id`, `source`, `data` outputs so receiver workflows stay small. |
-| 14 | Structured `publish` receipt/report files | NEXT | Optional `--report PATH` JSON receipt for CI/audit; stdout remains machine JSON with `--json`. |
+| 11 | `plan` / `route` / workflow drift check | PARTIAL | `repo-connect route TOPIC` implemented (human/JSON subscriber resolution); workflow drift check remains NEXT. |
+| 12 | Retries/backoff, rate limits, bounded concurrency | DONE | `GitHubTransport` retries 429/500/502/503/504/network with exponential backoff + `Retry-After` (`--retries`); `publish(max_workers=N)` bounded thread pool preserves manifest order (`--max-workers`). |
+| 13 | Receiver composite action/helper | DONE | `receiver/action.yml` validates envelope and exposes `topic`, `event_id`, `source`, `sent_at`, `data`; test subscriber uses it live. |
+| 14 | Structured `publish` receipt/report files | DONE | `publish --report PATH` writes JSON receipt (`ok`, event, deliveries, verification); atomically shaped same as JSON output. |
 | 15 | `doctor` deeper checks | NEXT | Token scope/installation coverage heuristics, workflow default-branch verification, cross-org warnings, manifest remote source checks. |
 
 ## P2 — ecosystem and future

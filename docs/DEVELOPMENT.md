@@ -70,7 +70,7 @@ nix develop -c jupyter nbconvert --to notebook --execute \
 
 Test files: `tests/test_event.py`, `test_manifest.py`, `test_dispatch.py`,
 `test_render.py`, `test_cli.py`, `test_doctor.py`, `test_auth.py`,
-`test_verify.py` (74 tests at this revision). They use only `pytest` and stdlib;
+`test_verify.py` (78 tests at this revision). They use only `pytest` and stdlib;
 transport tests monkeypatch `urllib.request.urlopen`, doctor tests monkeypatch
 `doctor._get_json`, auth tests fake JWT signing/request helpers, and verify
 tests fake run polling (no network). QOL roadmap/status lives in `PLAN.md`.
@@ -142,9 +142,12 @@ src/repo_connect/dispatch.py   Transport protocol, GitHubTransport, publish fan-
 src/repo_connect/doctor.py     offline + read-only live health checks
 src/repo_connect/render.py     receiver workflow renderer + filename helper
 src/repo_connect/verify.py     Actions run lookup/wait by event id
-src/repo_connect/cli.py        argparse CLI (validate/topics/render/publish/doctor/verify)
+src/repo_connect/schema.py     manifest JSON Schema + init template
+src/repo_connect/cli.py        argparse CLI
 action.yml                     composite publisher action
+receiver/action.yml            composite receiver envelope validator
 .github/workflows/publish.yml  reusable publisher workflow
+schema/repo-connect.schema.json manifest JSON Schema
 tests/                         pytest suite (no network)
 examples/repo-connect.toml     org-wide example manifest
 examples/test-repos.toml       test pair topology

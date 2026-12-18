@@ -245,12 +245,16 @@ repo-connect [--manifest ...] [--json] render [TOPIC] [--all]
             [--output-dir DIR] [--name NAME] [--runs-on LABEL]
 repo-connect [--manifest ...] [--json] publish TOPIC [--payload JSON|@FILE|-]
             [--source REPO] [--event-id ID] [--token TOKEN] [--api-url URL]
-            [--retries N] [--wait] [--wait-timeout SECS] [--dry-run]
+            [--retries N] [--max-workers N] [--report PATH]
+            [--wait] [--wait-timeout SECS] [--dry-run]
             [--app-id ID] [--app-private-key PEM] [--installation-id ID]
 repo-connect [--manifest ...] [--json] doctor [--live] [--token TOKEN]
             [--api-url URL] [--app-id ID] [--app-private-key PEM] ...
 repo-connect [--manifest ...] [--json] verify TOPIC --event-id ID
             [--token TOKEN] [--api-url URL] [--timeout SECS] [--interval SECS]
+repo-connect [--manifest PATH] init [--force]
+repo-connect schema [--output PATH]
+repo-connect [--manifest ...] [--json] route TOPIC
 ```
 
 Remote manifest flags: `--manifest-repo owner/name` (or
@@ -278,6 +282,15 @@ API instead of a local path.
   (read-only; never dispatches). Exit 1 if any check fails; 2 on missing live token.
 - `verify TOPIC --event-id ID`: standalone run verification against subscribers'
   Actions runs; exit 1 on failure/timeout.
+- `route TOPIC`: list resolved subscribers for a topic (human or `--json`).
+- `init [--force]`: write a starter manifest to `--manifest` path.
+- `schema [--output PATH]`: print/write the manifest JSON Schema (also checked in
+  at `schema/repo-connect.schema.json`).
+- `publish --max-workers N`: bounded parallel fan-out preserving manifest order;
+  `--report PATH` writes the JSON receipt (including verification when `--wait`).
+- Receiver helper: `uses: Cairnstew-Projects/repo-connect/receiver@main` validates
+  `github.event.client_payload` and exposes `topic`, `event_id`, `source`,
+  `sent_at`, `data` outputs.
 - Defaults: `--manifest` = `$REPO_CONNECT_MANIFEST` or `./repo-connect.toml`;
   `--source` = `$GITHUB_REPOSITORY`; `--api-url` = `$GITHUB_API_URL` or
   `https://api.github.com`; token = `--token`, `$REPO_CONNECT_TOKEN`,

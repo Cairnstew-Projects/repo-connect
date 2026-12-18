@@ -122,9 +122,12 @@ after the command (overrides the global value). Auth flags on
 | `validate` | `--manifest`, `--json` | Parse/validate manifest; human summary or JSON `{ok, org, topics, subscription_count}`; exit 2 on error |
 | `topics` | `--manifest`, `--json` | Human `<topic>\t<subscribers>` lines or JSON `{org, topics:[{name, subscribers}]}` |
 | `render` | `TOPIC` or `--all`; `--name NAME` (single topic only), `--runs-on LABEL`, `--output-dir DIR`, `--manifest`, `--json` | Validate topic(s) exist; print/write receiver YAML. `--output-dir` writes `on-<slug>.yml`; `--json` emits `{workflows:[{topic, path, workflow}]}` |
-| `publish TOPIC` | `--payload JSON\|@FILE\|-` (default `{}`), `--source REPO`, `--event-id ID`, `--token TOKEN`, `--api-url URL`, `--retries N`, `--wait`, `--wait-timeout SECS`, `--dry-run`, auth flags, `--manifest`/remote, `--json` | Create `Event`, resolve subscribers, dispatch. `--source` defaults to `$GITHUB_REPOSITORY`; `--event-id` overrides generated UUID; `--api-url` defaults to `$GITHUB_API_URL` or `https://api.github.com`; `--dry-run` prints JSON `{event_id, event_type, targets, client_payload}` without network/token; `--wait` polls subscriber runs by event id and adds `verification` to JSON / `verified` lines to human output |
+| `publish TOPIC` | `--payload JSON\|@FILE\|-` (default `{}`), `--source REPO`, `--event-id ID`, `--token TOKEN`, `--api-url URL`, `--retries N`, `--max-workers N`, `--report PATH`, `--wait`, `--wait-timeout SECS`, `--dry-run`, auth flags, `--manifest`/remote, `--json` | Create `Event`, resolve subscribers, dispatch. `--source` defaults to `$GITHUB_REPOSITORY`; `--event-id` overrides generated UUID; `--api-url` defaults to `$GITHUB_API_URL` or `https://api.github.com`; `--dry-run` prints JSON `{event_id, event_type, targets, client_payload}` without network/token; `--wait` polls subscriber runs by event id and adds `verification` to JSON / `verified` lines to human output; `--max-workers` bounds concurrency; `--report` writes JSON receipt |
 | `doctor` | `--live`, `--token`, auth flags, `--api-url URL`, `--manifest`/remote, `--json` | Offline checks `manifest` + `render`; `--live` also checks subscriber repo access/default branch and receiver workflow presence on the default branch via read-only GitHub API calls (heuristic text match for `repository_dispatch` and the topic). Exit 1 if any check fails, 2 for missing live token |
 | `verify TOPIC --event-id ID` | `--token`, auth flags, `--api-url URL`, `--timeout SECS`, `--interval SECS`, `--manifest`/remote, `--json` | Wait for each subscriber workflow run whose display title contains the event id; report `ok`, run id/url, status, conclusion; exit 1 on any failed/missing/timeout |
+| `init` | `--force`, `--manifest PATH`, `--json` | Write starter `repo-connect.toml`; refuses existing file unless `--force` |
+| `schema` | `--output PATH` | Print or write the manifest JSON Schema (`manifest_schema()` / `schema/repo-connect.schema.json`) |
+| `route TOPIC` | `--manifest`/remote, `--json` | Print resolved subscriber list for the topic |
 
 `publish` behavior:
 
@@ -160,7 +163,10 @@ Exports from `repo_connect`:
 - `GitHubTransport(token, *, api_url="https://api.github.com", timeout=30.0)`
   implementing the `Transport` protocol
   `dispatch(repo, event_type, client_payload) -> None`.
-- `publish(topology, event, *, transport) -> PublishResult`.
+- `publish(topology, event, *, transport, max_workers=1) -> PublishResult`;
+  `max_workers > 1` uses a bounded thread pool and preserves manifest order in
+  `deliveries`; values < 1 raise `ValueError`.
+- `manifest_schema()` / `INIT_MANIFEST_TEMPLATE` in `repo_connect.schema`.
 - `PublishResult` (`event`, `deliveries`, `.ok`, `.failures`, `.delivered_to`,
   `.raise_for_failures()`) and `DeliveryResult` (`repo`, `status`, `error`,
   `.ok`).
@@ -203,7 +209,9 @@ Exports from `repo_connect`:
 - `GitHubTransport` supports `retries` (default 2), exponential `backoff`
   (default 1s), and `Retry-After`; transient HTTP 429/500/502/503/504 and network
   errors retry, while 4xx auth/not-found fail immediately.
-- Fan-out is currently sequential; bounded concurrency is planned.
+- Fan-out is sequential by default (`max_workers=1`) and can use bounded
+  concurrency with `publish(..., max_workers=N)` / `--max-workers N`, preserving
+  manifest order in the returned results.
 - No persistence, ordering guarantee, or deduplication layer is implemented;
   run execution is GitHub Actions' responsibility. `Event.id` is available for
   deduplication and is used by `verify`/`--wait` to match runs via `run-name`.
