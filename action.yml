@@ -48,6 +48,7 @@ runs:
         REPO_CONNECT_API_URL: ${{ inputs.api-url }}
       run: |
         set -euo pipefail
+        repo-connect validate --manifest "$REPO_CONNECT_MANIFEST"
         args=(--manifest "$REPO_CONNECT_MANIFEST")
         if [ -n "${REPO_CONNECT_SOURCE:-}" ]; then
           args+=(--source "$REPO_CONNECT_SOURCE")
@@ -55,7 +56,6 @@ runs:
         if [ -n "${REPO_CONNECT_API_URL:-}" ]; then
           args+=(--api-url "$REPO_CONNECT_API_URL")
         fi
-        repo-connect validate "${args[@]}"
         output="$(repo-connect publish "$REPO_CONNECT_TOPIC" "${args[@]}" --payload "$REPO_CONNECT_PAYLOAD")"
         printf '%s\n' "$output"
         event_id="$(printf '%s\n' "$output" | sed -n 's/^event id: //p' | head -n 1)"
