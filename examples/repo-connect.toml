@@ -1,0 +1,18 @@
+# Example repo-connect topology for a whole GitHub organization.
+# Repositories without an owner/ prefix resolve under `org`.
+org = "Cairnstew-Projects"
+
+[[topics]]
+name = "repo.released"
+subscribers = ["Cairnstew-Projects.github.io"]
+
+[[topics]]
+name = "upstream.changed"
+subscribers = [
+  "tickerkit",
+  "ticker-ml",
+  "ticker-news-signals",
+  "researcher-python",
+  "Cairnstew-Projects.github.io",
+  "paper-handler",
+]
